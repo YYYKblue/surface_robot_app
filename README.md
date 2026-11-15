@@ -2,15 +2,15 @@
 
 原生 Kotlin / Jetpack Compose 平板 App，分别通过 `f1-operator-v1` 水面网关和 `under-operator-v1` 水下服务连接 Nano。主要适配 11.5 英寸横屏；清洗与手动页提供独立水下控制区，两台可同时操作，较窄窗口采用响应式布局。
 
-当前版本 **v0.11.0**（版本码 11）。核对基线为 [`surface_robot/feature/op-2` 的 `fedb6a1`](https://github.com/YYYKblue/surface_robot/commit/fedb6a1768962f8dd7570c4500cf03330718a26e)。本仓库维护 Android app；Windows `operator_app`、水下 `under_control` 与 ROS 仍由上游仓库维护。
+当前版本 **v0.12.0**（版本码 12）。核对基线为 [`surface_robot/feature/op-3` 的 `e72bf4e`](https://github.com/YYYKblue/surface_robot/commit/e72bf4ea2634090e764dea3c044b58f1bdd72ec6)。本仓库维护 Android app；Windows `operator_app`、水下 `under_control` 与 ROS 仍由上游仓库维护。
 
 ## 安装与使用
 
 交付文件：
 
-- APK：`dist/SurfaceOperator-0.11.0-debug.apk`
-- 源码：`dist/SurfaceOperator-0.11.0-source.zip`
-- 校验：`dist/SurfaceOperator-0.11.0-SHA256.txt`
+- APK：`dist/SurfaceOperator-0.12.0-debug.apk`
+- 源码：`dist/SurfaceOperator-0.12.0-source.zip`
+- 校验：`dist/SurfaceOperator-0.12.0-SHA256.txt`
 
 `dist/` 为本地交付目录，不纳入源码版本管理。APK 使用开发调试签名；同包名、同签名且版本码更高时可覆盖升级，Android 通常不允许直接降级。Gradle 原始产物为 `app/build/outputs/apk/debug/app-debug.apk`。
 
@@ -20,6 +20,17 @@
 4. 实机使用时让平板和 Nano 接入同一局域网，输入 `ws://机器人IP:8765`，连接后核对地图和船头。
 5. 手动页可直接按住方向键或开启辅助输出，无需点击申请或启用。自动任务需加载地图、设置初始位姿并等待机器人许可。
 6. 水下单独连接 `ws://机器人IP:8766`，也可修改为独立地址；不要求水面在线。清洗作业与手动驾驶页均有水下控制区。两台连接、输出设置和控制权各自独立。
+
+## 双连接网络 RTT
+
+水面顶部、水下控制区分别显示平板 ↔ Nano 的网络往返延迟，每 500 ms 在各自实际控制 WebSocket 上发送标准 Ping，并使用匹配 Pong 和本机单调时钟计时。无需两端对时，也无需为本次 RTT 功能更新 Nano 或固件。
+
+- 绿色：<100 ms；黄色：100–<250 ms；红色：≥250 ms、探测 250 ms 未回复、读数过期或断开。
+- 首次等待为黄色；模拟模式为灰色，不显示虚构数值。重连清空读数，旧 Pong 不覆盖当前探测；超时后保持红色直到当前探测有效回复。发送停顿 750 ms 时读数过期。
+- RTT 包含网络、套接字排队和两端调度，不是单程延迟、遥测年龄或 Nano 到 F103/H7 的串口延迟。颜色仅提示，不授予控制权，也不改变 250 ms / 800 ms 等既有门槛。
+- 测量在网络读写线程完成，界面按约 50 ms 既有节拍刷新。待发送控制与停止先于 RTT 探测；GUI 卡住期间无法保证屏幕及时刷新。
+
+本次同步范围和验证见 [v0.12.0 op-3 网络 RTT](docs/OP3_NETWORK_RTT_2026-11-15.md)。
 
 ## 水下 H7 与双机控制
 
@@ -93,16 +104,16 @@ v3 的 25/50/75% 对应相对中位 PWM 偏移 100/200/300 μs，100% 对应 400
 协议检查和回放数据生成使用上游纯 Python 实现，不启动 ROS 或硬件：
 
 ```powershell
-git clone --depth 1 --branch feature/op-2 https://github.com/YYYKblue/surface_robot.git reference/surface_robot_op2_underwater_20261112
-git -C reference/surface_robot_op2_underwater_20261112 rev-parse HEAD
-python tools/check_gateway_contract.py --reference reference/surface_robot_op2_underwater_20261112 --forward-boost --continuous-drive --task-map-management
-python tools/check_underwater_contract.py --reference reference/surface_robot_op2_underwater_20261112 --captured app/build/reports/contracts/underwater-wire.json
+git clone --branch feature/op-3 --single-branch https://github.com/YYYKblue/surface_robot.git reference/surface_robot_op3_20261115
+git -C reference/surface_robot_op3_20261115 rev-parse HEAD
+python tools/check_gateway_contract.py --reference reference/surface_robot_op3_20261115 --forward-boost --continuous-drive --task-map-management
+python tools/check_underwater_contract.py --reference reference/surface_robot_op3_20261115 --captured app/build/reports/contracts/underwater-wire.json
 python tools/generate_stream_fixture.py
 python tools/generate_diagnostic_fixture.py
 python tools/generate_track_fixture.py
 ```
 
-`feature/op-2` 会继续更新，复现本次协议检查时需使用上述 `fedb6a1` 完整提交；若分支已前进，可在参考仓库 fetch 该提交后切换到它。脚本均支持 `--reference` 指定源码目录。水下脚本只用于包含 `under_control` 的新版参考源码。水面 v0.9.0 基线省略 `--task-map-management`；更旧网关还需省略 `--continuous-drive`，提速前网关还需省略 `--forward-boost`。回放生成器仍默认使用历史 `develop` 参考目录；轨迹几何回放用于模拟几何回归，不会重新启用已移除的预期轨迹图层。
+`feature/op-3` 会继续更新，复现本次协议检查时需使用上述 `e72bf4e` 完整提交；若分支已前进，可在参考仓库 fetch 该提交后切换到它。脚本均支持 `--reference` 指定源码目录。水下脚本只用于包含 `under_control` 的新版参考源码。水面 v0.9.0 基线省略 `--task-map-management`；更旧网关还需省略 `--continuous-drive`，提速前网关还需省略 `--forward-boost`。回放生成器仍默认使用历史 `develop` 参考目录；轨迹几何回放用于模拟几何回归，不会重新启用已移除的预期轨迹图层。
 
 ## 工程与文档
 
@@ -119,6 +130,7 @@ tools/                   上游契约校验和回放生成
 docs/                    审查、部署说明与历史版本记录
 ```
 
+- [v0.12.0 op-3 双连接网络 RTT](docs/OP3_NETWORK_RTT_2026-11-15.md)
 - [v0.11.0 水下 H7 与独立双机控制](docs/OP2_UNDERWATER_UPGRADE_2026-11-12.md)
 - [v0.10.0 暂停续跑与地图删除／卸载](docs/OP2_TASK_MAP_UPGRADE_2026-11-11.md)
 - [v0.9.0 连续主驱动输出与直接手动操作](docs/OP2_UPGRADE_2026-11-11.md)

@@ -12,6 +12,7 @@ data class Pending(val id: String, val command: JsonObject, val sentAt: Long,
 }
 data class OperatorState(
     val connected: Boolean=false, val connection: String="未连接", val demo: Boolean=false,
+    val networkLatency:LatencySnapshot=LatencySnapshot(),
     val clientId: String="", val capabilities: Set<String> = emptySet(),
     val telemetry: JsonObject=EMPTY, val receivedAt: Long=-1, val now: Long=0,
     val map: GridMap?=null, val mapSession: String="", val preview: GridMap?=null, val previewName: String="",
@@ -93,6 +94,7 @@ data class OperatorState(
 /** Called only on the UI dispatcher; all decisions also run when an action is submitted. */
 object StateReducer {
     fun disconnected(s: OperatorState, reason: String)=s.copy(connected=false,connection=reason,
+        networkLatency=LatencySnapshot(),
         clientId="",capabilities=emptySet(),receivedAt=-1,driving=false,manual=s.manual.cleared(),picking=false,candidate=null,
         deleteTarget=null,preview=null,previewName="")
     fun hello(s:OperatorState,p:JsonObject):OperatorState {

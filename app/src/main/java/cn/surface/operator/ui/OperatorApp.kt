@@ -96,6 +96,7 @@ private val Background=Color(0xFFF1F5F7)
         Column(Modifier.weight(1f)) {
             Text("水面 / 水下机器人",color=Color.White,fontWeight=FontWeight.Bold,fontSize=19.sp)
             Text("水面：${if(s.demo) "模拟" else s.connection} · 水下：${if(under.demo) "模拟" else under.connection}",color=Color(0xFFE0EBEF),fontSize=12.sp)
+            NetworkLatencyLabel(if(s.demo) LatencySnapshot.MOCK else s.networkLatency,"水面")
         }
         if(s.connected) Text(if(!s.fresh) "数据过期" else if(!s.operator) "其他端控制" else if(s.driving) "手动驾驶" else "观察 / 待操作",color=Color.White,fontSize=13.sp)
         if(!s.taskResumeSupported && (s.busy || s.canTaskAction("stop"))) Button(onClick={vm.task("stop")},enabled=s.canTaskAction("stop"),colors=ButtonDefaults.buttonColors(containerColor=Danger),shape=RoundedCornerShape(12.dp)) {Text("停止任务")}
@@ -337,6 +338,7 @@ private val Background=Color(0xFFF1F5F7)
     HorizontalDivider()
     OutlinedButton({vm.connect(url,true)},modifier=Modifier.fillMaxWidth().heightIn(min=52.dp)){Text("进入模拟模式 · 不连接硬件")}
     Info("两台可单独连接；水面清洗任务、地图和控制权不限制水下操作。清洗作业与手动驾驶页可操作水下，手动页可同时操作两台。\n离页、失焦或中断后需重新操作。断线不会主动取消水面自动任务，退出不会结束机器人端建图。")
+    Info("网络 RTT 为平板与 Nano 的往返延迟，两条连接独立测量。绿：<100 ms；黄：100–<250 ms；红：≥250 ms、未回复、读数过期或未连接。\n每 500 ms 探测一次；含网络、套接字排队与两端调度，不是单程延迟、遥测年龄或串口延迟。颜色仅作提示，控制是否可用仍以机器人状态为准。")
     Text("当前版本 ${BuildConfig.VERSION_NAME} · f1-operator-v1\n主要适配 11.5 英寸横屏，同时支持竖屏与分屏。\n当前版本面向可信局域网现有 ws:// 网关。",color=Muted)
 }
 @Composable private fun Footer(s:OperatorState) {

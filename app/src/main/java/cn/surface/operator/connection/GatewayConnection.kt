@@ -6,6 +6,7 @@ import okhttp3.*
 import java.util.concurrent.TimeUnit
 
 interface GatewayConnection {
+    val networkLatency:LatencySnapshot get()=LatencySnapshot()
     fun connect()
     fun send(value: JsonObject): Boolean
     fun close()
@@ -18,6 +19,8 @@ class RealGateway(
     private val onStatus: (Boolean,String)->Unit,
     private val webSocketFactory: WebSocket.Factory?=null
 ) : GatewayConnection {
+    private val latency=NetworkLatency()
+    override val networkLatency:LatencySnapshot get()=latency.snapshot()
     private val http=OkHttpClient.Builder().connectTimeout(4,TimeUnit.SECONDS)
         .readTimeout(0,TimeUnit.MILLISECONDS).pingInterval(3,TimeUnit.SECONDS)
         .retryOnConnectionFailure(false).build()
@@ -28,12 +31,15 @@ class RealGateway(
     override fun connect() {
         require(url.startsWith("ws://") || url.startsWith("wss://")) { "地址必须以 ws:// 或 wss:// 开头" }
         val request=Request.Builder().url(url).build()
-        socket=(webSocketFactory ?: http).newWebSocket(request,object:WebSocketListener() {
+        socket=(webSocketFactory ?: ObservedWebSocketFactory(http,latency)).newWebSocket(request,object:WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                if(closed) { webSocket.cancel(); return }
-                socket=webSocket; open=true
-                onStatus(true,"已连接，等待协议握手")
-                webSocket.send(packet("op" to "hello","client" to "f1-operator-android","version" to 1).toString())
+                synchronized(this@RealGateway) {
+                    if(closed) { webSocket.cancel(); return }
+                    socket=webSocket; open=true
+                    latency.connect()
+                    onStatus(true,"已连接，等待协议握手")
+                    webSocket.send(packet("op" to "hello","client" to "f1-operator-android","version" to 1).toString())
+                }
             }
             override fun onMessage(webSocket: WebSocket,text:String) {
                 if(closed) return
@@ -69,11 +75,11 @@ class RealGateway(
     }
     @Synchronized private fun fail(reason:String) {
         if(closed) return
-        open=false; closed=true; socket?.cancel(); http.dispatcher.executorService.shutdown()
+        open=false; closed=true; latency.disconnect(); socket?.cancel(); http.dispatcher.executorService.shutdown()
         http.connectionPool.evictAll(); onStatus(false,reason)
     }
     @Synchronized override fun close() {
-        closed=true; open=false; socket?.cancel(); socket=null
+        closed=true; open=false; latency.disconnect(); socket?.cancel(); socket=null
         http.dispatcher.executorService.shutdown(); http.connectionPool.evictAll()
     }
 }

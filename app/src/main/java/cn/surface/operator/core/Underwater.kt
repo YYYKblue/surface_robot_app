@@ -38,6 +38,7 @@ data class UnderwaterIntent(val direction:String,val speed:Int,val generation:Lo
 /** Entirely separate from surface leases, tasks, maps and the 800 ms surface gate. */
 data class UnderwaterState(
     val connection:String="未连接",val connected:Boolean=false,val demo:Boolean=false,
+    val networkLatency:LatencySnapshot=LatencySnapshot(),
     val sessionId:String="",val clientId:String="",val sequence:Long=-1,
     val report:JsonObject=EMPTY,val receivedAt:Long=-1,val now:Long=0,
     val direction:String="STOP",val speed:Int=25,
@@ -108,5 +109,6 @@ object UnderwaterReducer {
     }
     fun tick(s:UnderwaterState,now:Long):UnderwaterState=s.copy(now=now).let {if(it.canDrive) it else it.copy(direction="STOP")}
     fun disconnected(s:UnderwaterState,reason:String)=s.copy(connected=false,connection=reason,
+        networkLatency=LatencySnapshot(),
         sessionId="",clientId="",sequence=-1,report=EMPTY,receivedAt=-1,direction="STOP")
 }

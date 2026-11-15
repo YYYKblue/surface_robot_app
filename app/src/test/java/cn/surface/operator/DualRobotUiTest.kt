@@ -31,6 +31,8 @@ class DualRobotUiTest {
             repeat(20) {Thread.sleep(30);shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50))}
             compose.runOnIdle {vm.page(Page.MANUAL)}
             compose.runOnIdle {assertTrue(vm.state.value.manualAllowed);assertTrue(vm.underwater.value.canDrive)}
+            compose.onNodeWithText("水面网络 RTT：模拟模式").assertIsDisplayed()
+            compose.onNodeWithText("水下网络 RTT：模拟模式").assertIsDisplayed()
             val surface=compose.onNodeWithContentDescription("按住↑，松开停止主驱动")
             val under=compose.onNodeWithContentDescription("水下按住↑，松开停止")
             surface.assertIsDisplayed();under.assertIsDisplayed()

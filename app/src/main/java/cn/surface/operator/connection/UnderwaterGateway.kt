@@ -13,6 +13,8 @@ class UnderwaterGateway(
     private val onStatus:(Boolean,String)->Unit,
     private val webSocketFactory:WebSocket.Factory?=null
 ):GatewayConnection {
+    private val latency=NetworkLatency()
+    override val networkLatency:LatencySnapshot get()=latency.snapshot()
     private val http=OkHttpClient.Builder().connectTimeout(4,TimeUnit.SECONDS)
         .readTimeout(0,TimeUnit.MILLISECONDS).pingInterval(3,TimeUnit.SECONDS)
         .retryOnConnectionFailure(false).build()
@@ -21,13 +23,16 @@ class UnderwaterGateway(
     @Volatile private var closed=false
     override fun connect() {
         require(url.startsWith("ws://") || url.startsWith("wss://")) {"地址必须以 ws:// 或 wss:// 开头"}
-        socket=(webSocketFactory ?: http).newWebSocket(Request.Builder().url(url).build(),object:WebSocketListener() {
+        socket=(webSocketFactory ?: ObservedWebSocketFactory(http,latency)).newWebSocket(Request.Builder().url(url).build(),object:WebSocketListener() {
             override fun onOpen(webSocket:WebSocket,response:Response) {
-                if(closed) {webSocket.cancel();return}
-                socket=webSocket;open=true
-                val hello=underwaterPacket("op" to "hello","version" to 1,"client" to "f1-operator-android")
-                if(!webSocket.send(hello.toString())) {fail("水下握手发送失败");return}
-                onStatus(true,"水下已连接，等待协议握手")
+                synchronized(this@UnderwaterGateway) {
+                    if(closed) {webSocket.cancel();return}
+                    socket=webSocket;open=true
+                    latency.connect()
+                    val hello=underwaterPacket("op" to "hello","version" to 1,"client" to "f1-operator-android")
+                    if(!webSocket.send(hello.toString())) {fail("水下握手发送失败");return}
+                    onStatus(true,"水下已连接，等待协议握手")
+                }
             }
             override fun onMessage(webSocket:WebSocket,text:String) {
                 if(closed) return
@@ -50,12 +55,12 @@ class UnderwaterGateway(
     }
     @Synchronized private fun fail(reason:String) {
         if(closed) return
-        closed=true;open=false;socket?.cancel()
+        closed=true;open=false;latency.disconnect();socket?.cancel()
         http.dispatcher.executorService.shutdown();http.connectionPool.evictAll()
         onStatus(false,reason)
     }
     @Synchronized override fun close() {
-        closed=true;open=false;socket?.cancel();socket=null
+        closed=true;open=false;latency.disconnect();socket?.cancel();socket=null
         http.dispatcher.executorService.shutdown();http.connectionPool.evictAll()
     }
 }

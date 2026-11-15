@@ -19,6 +19,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import cn.surface.operator.core.UnderwaterState
+import cn.surface.operator.core.LatencySnapshot
 import kotlin.math.roundToInt
 
 /** Independent controls: surface task, map and lease state never enter this panel. */
@@ -32,6 +33,7 @@ import kotlin.math.roundToInt
     Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(10.dp)) {
         Text("水下机器人",style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold,color=Ink)
         Text(if(s.demo) "模拟模式 · 不驱动硬件" else s.connection,style=MaterialTheme.typography.bodySmall,color=Muted)
+        NetworkLatencyLabel(if(s.demo) LatencySnapshot.MOCK else s.networkLatency,"水下")
         Surface(color=if(s.canDrive) Color(0xFFEDF5F6) else Color(0xFFFFF2DD),shape=RoundedCornerShape(10.dp)) {
             Text(s.blockReason ?: "可操作 · 与水面控制独立",Modifier.fillMaxWidth().padding(10.dp),style=MaterialTheme.typography.bodySmall,color=Ink)
         }

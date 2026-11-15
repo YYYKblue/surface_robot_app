@@ -48,7 +48,8 @@ class UnderwaterController(
                 delay(50)
                 applyExpiry()
                 val before=mutable.value
-                val next=UnderwaterReducer.tick(before,clock())
+                val next=UnderwaterReducer.tick(before,clock()).copy(networkLatency=
+                    if(before.demo) LatencySnapshot.MOCK else connection?.networkLatency ?: LatencySnapshot())
                 mutable.value=next
                 if(before.direction!="STOP" && next.direction=="STOP" || sender.hasPending && !next.canDrive)
                     revoke("under_control_unavailable")

@@ -58,7 +58,8 @@ class OperatorViewModel(application: Application):AndroidViewModel(application) 
                 val tickAt=SystemClock.elapsedRealtime()
                 lastSendTick?.let {diagnostics.intentTick(tickAt-it,old.canDrive && old.manual.active)}
                 lastSendTick=tickAt
-                val next=StateReducer.tick(old,tickAt)
+                val next=StateReducer.tick(old,tickAt).copy(networkLatency=
+                    if(old.demo) LatencySnapshot.MOCK else connection?.networkLatency ?: LatencySnapshot())
                 mutable.value=next
                 if(old.driving && !next.driving) {
                     if(manualSender.clear("telemetry_or_permission_expired",sendStop=false))
