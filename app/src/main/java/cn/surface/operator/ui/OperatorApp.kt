@@ -150,7 +150,8 @@ private val Background=Color(0xFFF1F5F7)
         }
     }
     val loc=s.localization;val task=s.task
-    ForwardBoostPanel(s,vm::setForwardBoost)
+    CleaningSpeedPanel(s,vm::previewCleaningSpeed,
+        {vm.state.value.cleaningSpeedDraft?.let(vm::setCleaningSpeed)},vm::setCleaningSpeed,vm::cancelCleaningSpeedEdit)
     if(s.taskKind=="l") {
         Info("仅执行起始位置之后的墙段，到墙链末端停止；清洗全链请从首边入口附近开始。")
         s.routeChainLabel?.let { label ->

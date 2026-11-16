@@ -1,0 +1,10 @@
+[
+  {"op":"task","task_type":"rectangle","action":"set_cleaning_speed","value":0,"request_id":"speed-rectangle-0"},
+  {"op":"task","task_type":"rectangle","action":"set_cleaning_speed","value":1,"request_id":"speed-rectangle-1"},
+  {"op":"task","task_type":"rectangle","action":"set_cleaning_speed","value":37,"request_id":"speed-rectangle-37"},
+  {"op":"task","task_type":"rectangle","action":"set_cleaning_speed","value":100,"request_id":"speed-rectangle-100"},
+  {"op":"task","task_type":"l","action":"set_cleaning_speed","value":0,"request_id":"speed-open-0"},
+  {"op":"task","task_type":"l","action":"set_cleaning_speed","value":1,"request_id":"speed-open-1"},
+  {"op":"task","task_type":"l","action":"set_cleaning_speed","value":37,"request_id":"speed-open-37"},
+  {"op":"task","task_type":"l","action":"set_cleaning_speed","value":100,"request_id":"speed-open-100"}
+]

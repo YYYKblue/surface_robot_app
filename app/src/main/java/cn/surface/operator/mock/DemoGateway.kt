@@ -43,8 +43,11 @@ class DemoGateway(private val scope:CoroutineScope,private val receive:(String)-
         packet("name" to "演示开放墙链","valid" to true,"saved_at" to "模拟数据"),
         packet("name" to "导出失败示例","valid" to false,"recoverable" to true,"snapshot_id" to "0123456789abcdef0123456789abcdef","reason" to "模拟栅格导出失败，可重试"))
     private data class Run(var phase:String="IDLE",var id:String="",var begin:Int=0,var edge:Int=0,
-        var boost:Boolean=false,var cutoff:Boolean=false,val points:MutableList<Point> = mutableListOf(),
-        var pausedPhase:String="",var pausedAt:Int=0,var resumeSequence:Int=0,val breaks:MutableList<Int> = mutableListOf())
+        var cleaningSpeed:Int=0,var cutoff:Boolean=false,val points:MutableList<Point> = mutableListOf(),
+        var pausedPhase:String="",var pausedAt:Int=0,var resumeSequence:Int=0,val breaks:MutableList<Int> = mutableListOf()) {
+        val boost get()=cleaningSpeed>0
+        val boostPercent get()=(cleaningSpeed+1)/2
+    }
     // Synthetic UI playback, not a model of vessel dynamics or turn clearance.
     private val demoEdges=mapOf("l" to DemoGeometry.edges("l"),"rectangle" to DemoGeometry.edges("rectangle"))
     private val runs=mapOf("rectangle" to Run(),"l" to Run())
@@ -54,7 +57,7 @@ class DemoGateway(private val scope:CoroutineScope,private val receive:(String)-
         live=true; status(true,"模拟连接")
         emit(packet("type" to "hello","protocol" to "f1-operator-v1","client_id" to "demo",
             "session_id" to streamSession,"drive_output" to driveOutput,
-            "capabilities" to JsonArray(listOf("task_selection","initial_pose","start_conditions","task_stop","task_resume","task_tracks","mapping","map_catalog","map_delete","map_unload","diagnostic_history","forward_boost",CONTINUOUS_DRIVE_CAPABILITY).map(::JsonPrimitive))))
+            "capabilities" to JsonArray(listOf("task_selection","initial_pose","start_conditions","task_stop","task_resume","task_tracks","mapping","map_catalog","map_delete","map_unload","diagnostic_history","forward_boost","cleaning_speed_v1",CONTINUOUS_DRIVE_CAPABILITY).map(::JsonPrimitive))))
         record("gateway","input_timeout",packet("input_age_ms" to 310,"input_timeout_ms" to 250,"had_lease" to true,"example" to "模拟历史示例，非当前故障"))
         record("bridge","ACK progress timeout",packet("ctrl_age_sec" to .02,"ack_age_sec" to .35,"last_stop_reason" to "ACK progress timeout","example" to "模拟历史示例，非当前故障"))
         record("bridge","模拟桥已就绪",packet("state" to "READY","source" to "NANO","motion_authorized" to false))
@@ -117,19 +120,27 @@ class DemoGateway(private val scope:CoroutineScope,private val receive:(String)-
         if(op=="task") {
             owner="demo"; manual=manual.cleared()
             val run=runs.getValue(value.str("task_type"))
-            if(action=="set_forward_boost") {
+            if(action in setOf("set_forward_boost","set_cleaning_speed")) {
+                val speed=if(action=="set_cleaning_speed")
+                    (value["value"] as? JsonPrimitive)?.takeUnless {it.isString}?.intOrNull?.takeIf {it in 0..100}
+                else (value["enabled"] as? JsonPrimitive)?.takeUnless {it.isString}?.booleanOrNull?.let {if(it) 50 else 0}
+                val requestId=(value["request_id"] as? JsonPrimitive)?.takeIf {it.isString}?.content
                 val allowed=mode=="localization" && !boostPending && runs.values.all {it.phase in terminal && it.phase!="PAUSED"}
-                if(!allowed) {
+                if(speed==null || requestId.isNullOrEmpty() || requestId.length>80 || !allowed) {
                     emit(packet("type" to "reply","op" to "task","action" to action,"request_id" to value.str("request_id"),
-                        "success" to false,"message" to "模拟：运行中、暂停或操作待确认时不能设置提速"))
+                        "success" to false,"message" to if(speed==null || requestId.isNullOrEmpty() || requestId.length>80)
+                            "模拟：清洗速度需为 0–100 整数，并携带有效请求编号" else "模拟：运行中、暂停或操作待确认时不能设置清洗速度"))
                 } else {
                     boostPending=true
+                    val settingSession=session
                     scope.launch {
                         delay(250)
                         synchronized(this@DemoGateway) { if(live) {
-                            run.boost=value.flag("enabled");boostPending=false
+                            val current=settingSession==session && mode=="localization"
+                            if(current) run.cleaningSpeed=speed
+                            boostPending=false
                             emit(packet("type" to "reply","op" to "task","action" to action,"request_id" to value.str("request_id"),
-                                "success" to true,"message" to "模拟：主电机提速设置已确认"))
+                                "success" to current,"message" to if(current) "模拟：清洗速度设置已确认" else "模拟：地图已变化，设置未应用"))
                             emit(telemetry())
                         } }
                     }
@@ -161,7 +172,7 @@ class DemoGateway(private val scope:CoroutineScope,private val receive:(String)-
                     owner="demo"; session++; revision++; readyAt=Int.MAX_VALUE; poseAt=0
                     mode=when(action) { "load"->"localization"; "start"->"mapping"; else->"idle" }
                     if(action=="load") mapName=value.str("name")
-                    runs.values.forEach { it.phase="IDLE"; it.id=""; it.edge=0; it.boost=false; it.cutoff=false; it.points.clear()
+                    runs.values.forEach { it.phase="IDLE"; it.id=""; it.edge=0; it.cleaningSpeed=0; it.cutoff=false; it.points.clear()
                         it.pausedPhase="";it.resumeSequence=0;it.breaks.clear() }
                     emit(telemetry())
                     emitMap()
@@ -253,7 +264,7 @@ class DemoGateway(private val scope:CoroutineScope,private val receive:(String)-
                 val boostActive=r.boost && r.phase=="FOLLOW" && !r.cutoff
                 val boostError=when {
                     mode!="localization"->"请先加载地图"
-                    active.isNotEmpty() || !boostEditable->"只能在任务开始前设置提速；暂停时保持原设置"
+                    active.isNotEmpty() || !boostEditable->"只能在任务开始前设置清洗速度；暂停时保持原设置"
                     else->""
                 }
                 val edges=demoEdges.getValue(kind)
@@ -264,8 +275,10 @@ class DemoGateway(private val scope:CoroutineScope,private val receive:(String)-
                     "can_resume" to (ready && !boostPending && r.phase=="PAUSED" && r.pausedPhase.isNotEmpty()),
                     "resume_blockers" to JsonArray(if(ready && r.phase=="PAUSED" && r.pausedPhase.isNotEmpty()) emptyList()
                         else listOf(packet("code" to "resume","message" to "模拟：尚无可继续的人工暂停任务或定位未就绪"))),
+                    "cleaning_speed" to r.cleaningSpeed,"forward_boost_percent" to r.boostPercent,
                     "forward_boost_enabled" to r.boost,"forward_boost_active" to boostActive,"forward_boost_editable" to boostEditable,
                     "can_set_forward_boost" to (boostError.isEmpty() && !boostPending),"forward_boost_setting_error" to boostError,
+                    "can_set_cleaning_speed" to (boostError.isEmpty() && !boostPending),"cleaning_speed_setting_error" to boostError,
                     "forward_boost_cutoff_m" to .8,"forward_boost_cutoff_reached" to r.cutoff,
                     "forward_boost_reason" to when { !r.boost->"disabled";boostActive->"active";r.phase in terminal->"inactive_task";r.cutoff->"endpoint_cutoff";else->"waiting_follow" },
                     "start_blockers" to JsonArray(if(ready) emptyList() else listOf(packet("code" to "localization","message" to "请设置初始位姿并等待定位稳定"))),

@@ -6,7 +6,9 @@ enum class Page(val title: String, val symbol: String) {
     TASK("清洗作业","◈"), MANUAL("手动驾驶","✥"), MAPPING("建图","▧"), MAPS("地图库","▦"), DIAGNOSTICS("诊断","≋"), SETTINGS("连接设置","⚙")
 }
 data class Pending(val id: String, val command: JsonObject, val sentAt: Long,
-                   val oldRun: String="", val oldPoseStamp: Long=0, val oldResumeSequence:Long=-1) {
+                   val oldRun: String="", val oldPoseStamp: Long=0, val oldResumeSequence:Long=-1,
+                   val speedMap:String="", val speedRuntimeSession:String="", val speedGatewaySession:String="",
+                   val speedReplyReceived:Boolean=false) {
     val action get()=command.str("action")
     val readOnly get()=command.str("op")=="mapping" && action in setOf("list","preview")
 }
@@ -17,6 +19,7 @@ data class OperatorState(
     val telemetry: JsonObject=EMPTY, val receivedAt: Long=-1, val now: Long=0,
     val map: GridMap?=null, val mapSession: String="", val preview: GridMap?=null, val previewName: String="",
     val page: Page=Page.TASK, val taskKind: String="rectangle",
+    val cleaningSpeedDraft:Int?=null,
     val restoreTaskSelection: Boolean=true,
     val manual: ManualIntent=ManualIntent(), val driving: Boolean=false,
     val foreground: Boolean=true, val picking: Boolean=false, val candidate: Pose?=null,
@@ -48,7 +51,7 @@ data class OperatorState(
     val canDrive get()=manualAllowed && driving
     val canSelectTask get()=operator && !busy && pending.isEmpty() && !picking
     val canPose get()=operator && foreground && taskSupported && !busy && pending.isEmpty() && mapMatchesRuntime && map?.frame=="map" && map.revision>0 && telemetry.flag("can_set_initial_pose")
-    val canStart get()=operator && foreground && taskSupported && !busy && pending.isEmpty() && !picking && mapMatchesRuntime && task.flag("fresh") && task.flag("can_start")
+    val canStart get()=operator && foreground && taskSupported && !busy && pending.isEmpty() && cleaningSpeedDraft==null && !picking && mapMatchesRuntime && task.flag("fresh") && task.flag("can_start")
     fun canTaskAction(action: String): Boolean {
         if(action !in setOf("start","pause","resume","stop","cancel")) return false
         if(action=="start") return canStart
@@ -96,10 +99,10 @@ object StateReducer {
     fun disconnected(s: OperatorState, reason: String)=s.copy(connected=false,connection=reason,
         networkLatency=LatencySnapshot(),
         clientId="",capabilities=emptySet(),receivedAt=-1,driving=false,manual=s.manual.cleared(),picking=false,candidate=null,
-        deleteTarget=null,preview=null,previewName="")
+        deleteTarget=null,preview=null,previewName="",cleaningSpeedDraft=null)
     fun hello(s:OperatorState,p:JsonObject):OperatorState {
         val next=StreamReducer.hello(s,p)
-        return if(next===s) s else next.copy(restoreTaskSelection=true,deleteTarget=null,preview=null,previewName="",
+        return if(next===s) s else next.copy(restoreTaskSelection=true,deleteTarget=null,preview=null,previewName="",cleaningSpeedDraft=null,
             manual=next.manual.copy(speed=next.normalizedManualSpeed()))
     }
     fun tracks(s:OperatorState,p:JsonObject):OperatorState=StreamReducer.tracks(s,p)
@@ -168,12 +171,16 @@ object StateReducer {
             next=next.copy(manual=next.manual.copy(thrust=false))
         if(!next.canDrive) next=next.copy(driving=false,manual=next.manual.cleared())
         if(!next.canPose) next=next.copy(picking=false,candidate=null)
+        next=next.resolveCleaningSpeedPending()
+        if(changed || mapChanged || next.taskKind!=s.taskKind || !next.canSetCleaningSpeed)
+            next=next.copy(cleaningSpeedDraft=null)
         return next
     }
     fun tick(s: OperatorState, now: Long): OperatorState {
         var n=s.copy(now=now)
         if(!n.canDrive) n=n.copy(driving=false,manual=n.manual.cleared())
         if(!n.fresh) n=n.copy(picking=false,candidate=null)
+        if(!n.canSetCleaningSpeed) n=n.copy(cleaningSpeedDraft=null)
         return n
     }
 }

@@ -2,15 +2,15 @@
 
 原生 Kotlin / Jetpack Compose 平板 App，分别通过 `f1-operator-v1` 水面网关和 `under-operator-v1` 水下服务连接 Nano。主要适配 11.5 英寸横屏；清洗与手动页提供独立水下控制区，两台可同时操作，较窄窗口采用响应式布局。
 
-当前版本 **v0.12.0**（版本码 12）。核对基线为 [`surface_robot/feature/op-3` 的 `e72bf4e`](https://github.com/YYYKblue/surface_robot/commit/e72bf4ea2634090e764dea3c044b58f1bdd72ec6)。本仓库维护 Android app；Windows `operator_app`、水下 `under_control` 与 ROS 仍由上游仓库维护。
+当前版本 **v0.13.0**（版本码 13）。核对基线为 [`surface_robot/feature/op-3` 的 `9b296ab`](https://github.com/YYYKblue/surface_robot/commit/9b296abf87c17fc9ed9a387ae2cdf290b54031a2)。本仓库维护 Android app；Windows `operator_app`、水下 `under_control` 与 ROS 仍由上游仓库维护。
 
 ## 安装与使用
 
 交付文件：
 
-- APK：`dist/SurfaceOperator-0.12.0-debug.apk`
-- 源码：`dist/SurfaceOperator-0.12.0-source.zip`
-- 校验：`dist/SurfaceOperator-0.12.0-SHA256.txt`
+- APK：`dist/SurfaceOperator-0.13.0-debug.apk`
+- 源码：`dist/SurfaceOperator-0.13.0-source.zip`
+- 校验：`dist/SurfaceOperator-0.13.0-SHA256.txt`
 
 `dist/` 为本地交付目录，不纳入源码版本管理。APK 使用开发调试签名；同包名、同签名且版本码更高时可覆盖升级，Android 通常不允许直接降级。Gradle 原始产物为 `app/build/outputs/apk/debug/app-debug.apk`。
 
@@ -21,6 +21,18 @@
 5. 手动页可直接按住方向键或开启辅助输出，无需点击申请或启用。自动任务需加载地图、设置初始位姿并等待机器人许可。
 6. 水下单独连接 `ws://机器人IP:8766`，也可修改为独立地址；不要求水面在线。清洗作业与手动驾驶页均有水下控制区。两台连接、输出设置和控制权各自独立。
 
+## 沿墙清洗速度
+
+清洗作业页以整数 **0～100** 设置四主电机沿墙前进辅助。滑条拖动时预览、松手后提交，也可用 ±1 微调。App 发送原始数值，由机器人按 `(value + 1) // 2` 映射到 **0～50 辅助挡位**：0 关闭、1/2 对应 1、50 对应 25、75 对应 38、100 对应 50。该值不是实测航速，也不修改手动驾驶速度或水下输出。
+
+- 矩形与开放多边任务分别设置；先加载支持任务的地图并等待有效状态。仅任务开始前可修改，运行、获取控制权及暂停期间锁定。
+- 分别显示准备设置值、待确认请求和机器人已确认值／辅助挡位；编辑及请求待确认时不能开始任务。成功回复和新鲜、匹配的任务回读都到达后才完成确认。失败、超时及断线不自动重发，恢复连接不提交旧草稿。
+- 默认 0；暂停／继续、取消／完成保留当前控制器会话的设置，换图或控制器重启恢复 0。0 仅关闭前进辅助，滚刷和纠偏沿用原规则。
+- 纠偏优先；船中心沿墙方向距墙端 ≤80 cm 后本墙段不再辅助，矩形补洗同时检查实际结束位置。纠偏、靠近和换边由机器人保持原有输出逻辑。
+- 需要 `cleaning_speed_v1` 能力及配套 Nano 接口包、网关和清洗控制器；旧服务显示禁用提示，不回退到固定辅助挡位。APK 不部署机器人端软件，本轮未验证现场部署状态。
+
+同步依据、协议与验证见 [v0.13.0 清洗速度同步](docs/OP3_CLEANING_SPEED_2026-11-16.md)。
+
 ## 双连接网络 RTT
 
 水面顶部、水下控制区分别显示平板 ↔ Nano 的网络往返延迟，每 500 ms 在各自实际控制 WebSocket 上发送标准 Ping，并使用匹配 Pong 和本机单调时钟计时。无需两端对时，也无需为本次 RTT 功能更新 Nano 或固件。
@@ -30,7 +42,7 @@
 - RTT 包含网络、套接字排队和两端调度，不是单程延迟、遥测年龄或 Nano 到 F103/H7 的串口延迟。颜色仅提示，不授予控制权，也不改变 250 ms / 800 ms 等既有门槛。
 - 测量在网络读写线程完成，界面按约 50 ms 既有节拍刷新。待发送控制与停止先于 RTT 探测；GUI 卡住期间无法保证屏幕及时刷新。
 
-本次同步范围和验证见 [v0.12.0 op-3 网络 RTT](docs/OP3_NETWORK_RTT_2026-11-15.md)。
+RTT 功能的同步范围和历史验证见 [v0.12.0 op-3 网络 RTT](docs/OP3_NETWORK_RTT_2026-11-15.md)。
 
 ## 水下 H7 与双机控制
 
@@ -46,7 +58,7 @@
 ## 水面功能与操作语义
 
 - 主驱动支持 0～100% 整数 PWM：滑条、±1 微调和 25/50/75% 快捷选择；保留 FRONT/BOTH/BACK 轮组。旧网关回退为 25/50/75 三档。滚刷、第五电推独立设置为 -100～100%，第五电推受机器人许可控制。PWM 不是实测航速。
-- 矩形与开放多边清洗的开始、人工暂停／继续、取消；两任务分别配置主电机提速，等待机器人确认后显示配置。继续携带原任务编号，等待回复或同一任务的恢复序号递增。故障停机需取消后排障，不能继续；重连会核对唯一活动／暂停任务。
+- 矩形与开放多边清洗的开始、人工暂停／继续、取消；两任务分别配置清洗速度，等待机器人回复和有效回读确认。继续携带原任务编号，等待回复或同一任务的恢复序号递增。故障停机需取消后排障，不能继续；重连会核对唯一活动／暂停任务。
 - 压缩栅格地图、实时船体、待发布初始位姿和分段实际历史轨迹；缩放、平移、全图、船体回中及左墙距离。与新版 Windows 一致，不显示雷达点、预期轨迹、起始范围框或停车点。
 - 建图、保存快照、保存并结束、确认放弃、地图列表／预览／加载、失败导出重试、卸载当前地图和确认删除。当前地图需先卸载；待导出快照按名称与快照编号精确删除，区分同名已发布地图。地图文件保存在 Nano，App 不下载 pbstream。
 - 诊断日志支持来源筛选、关键词搜索、展开原始详情与完整文本导出；本地保留最近 2000 条，网关可补读的历史受其保留上限约束。
@@ -78,7 +90,7 @@ ros2 launch f1_operator_gateway operator_system.launch.py \
 
 按上游默认关闭硬件输出进行联调，实机输出遵循 [Nano 部署说明](https://github.com/YYYKblue/surface_robot/blob/fedb6a1768962f8dd7570c4500cf03330718a26e/DEPLOY_NANO.md)。APK 不修改 ROS 参数，也不能将 preview 模式提升为输出许可。
 
-新版接收 `indexed8_zlib` 地图和独立 `tracks`、`diagnostics`，同时兼容旧 JSON 栅格、内嵌轨迹及诊断。提速仅在网关声明 `forward_boost` 能力且控制器状态有效时可用；旧网关缺少能力时禁用相应入口。协议升级和验证见 [op-2 适配记录](docs/OP2_UPGRADE_2026-11-11.md)。
+新版接收 `indexed8_zlib` 地图和独立 `tracks`、`diagnostics`，同时兼容旧 JSON 栅格、内嵌轨迹及诊断。清洗速度仅在网关声明 `cleaning_speed_v1` 且控制器回报有效时可设置；旧 `forward_boost` 布尔协议保留兼容代码与契约验证，当前清洗页使用数值入口。早期协议升级和验证见 [op-2 适配记录](docs/OP2_UPGRADE_2026-11-11.md)。
 
 暂停续跑、删除和卸载分别通过 `task_resume`、`map_delete`、`map_unload` 能力协商。需要部署配套 Nano 网关及清洗控制器；本轮这些新增功能不要求改变 F103 协议。360° 雷达和定位参数的更新属于机器人端，不由 APK 修改。详见 [v0.10.0 适配记录](docs/OP2_TASK_MAP_UPGRADE_2026-11-11.md)。
 
@@ -104,16 +116,16 @@ v3 的 25/50/75% 对应相对中位 PWM 偏移 100/200/300 μs，100% 对应 400
 协议检查和回放数据生成使用上游纯 Python 实现，不启动 ROS 或硬件：
 
 ```powershell
-git clone --branch feature/op-3 --single-branch https://github.com/YYYKblue/surface_robot.git reference/surface_robot_op3_20261115
-git -C reference/surface_robot_op3_20261115 rev-parse HEAD
-python tools/check_gateway_contract.py --reference reference/surface_robot_op3_20261115 --forward-boost --continuous-drive --task-map-management
-python tools/check_underwater_contract.py --reference reference/surface_robot_op3_20261115 --captured app/build/reports/contracts/underwater-wire.json
+git clone --branch feature/op-3 --single-branch https://github.com/YYYKblue/surface_robot.git reference/surface_robot_op3_20261116
+git -C reference/surface_robot_op3_20261116 checkout 9b296abf87c17fc9ed9a387ae2cdf290b54031a2
+python tools/check_gateway_contract.py --reference reference/surface_robot_op3_20261116 --forward-boost --continuous-drive --task-map-management --cleaning-speed
+python tools/check_underwater_contract.py --reference reference/surface_robot_op3_20261116 --captured app/build/reports/contracts/underwater-wire.json
 python tools/generate_stream_fixture.py
 python tools/generate_diagnostic_fixture.py
 python tools/generate_track_fixture.py
 ```
 
-`feature/op-3` 会继续更新，复现本次协议检查时需使用上述 `e72bf4e` 完整提交；若分支已前进，可在参考仓库 fetch 该提交后切换到它。脚本均支持 `--reference` 指定源码目录。水下脚本只用于包含 `under_control` 的新版参考源码。水面 v0.9.0 基线省略 `--task-map-management`；更旧网关还需省略 `--continuous-drive`，提速前网关还需省略 `--forward-boost`。回放生成器仍默认使用历史 `develop` 参考目录；轨迹几何回放用于模拟几何回归，不会重新启用已移除的预期轨迹图层。
+`feature/op-3` 会继续更新，复现本次协议检查时需使用上述 `9b296ab` 完整提交；若分支已前进，可在参考仓库 fetch 该提交后切换到它。脚本均支持 `--reference` 指定源码目录。水下脚本只用于包含 `under_control` 的新版参考源码。旧网关省略 `--cleaning-speed`；水面 v0.9.0 基线再省略 `--task-map-management`，更旧网关还需省略 `--continuous-drive`，提速前网关还需省略 `--forward-boost`。回放生成器仍默认使用历史 `develop` 参考目录；轨迹几何回放用于模拟几何回归，不会重新启用已移除的预期轨迹图层。
 
 ## 工程与文档
 
@@ -130,6 +142,7 @@ tools/                   上游契约校验和回放生成
 docs/                    审查、部署说明与历史版本记录
 ```
 
+- [v0.13.0 op-3 四电机清洗速度](docs/OP3_CLEANING_SPEED_2026-11-16.md)
 - [v0.12.0 op-3 双连接网络 RTT](docs/OP3_NETWORK_RTT_2026-11-15.md)
 - [v0.11.0 水下 H7 与独立双机控制](docs/OP2_UNDERWATER_UPGRADE_2026-11-12.md)
 - [v0.10.0 暂停续跑与地图删除／卸载](docs/OP2_TASK_MAP_UPGRADE_2026-11-11.md)

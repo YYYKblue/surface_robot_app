@@ -212,7 +212,7 @@ class OperatorViewModel(application: Application):AndroidViewModel(application) 
     fun foreground(value:Boolean) {
         if(!value) stopManual("app_not_foreground")
         underController.foreground(value)
-        mutable.value=mutable.value.copy(foreground=value,picking=false,candidate=null,deleteTarget=null)
+        mutable.value=mutable.value.copy(foreground=value,picking=false,candidate=null,deleteTarget=null,cleaningSpeedDraft=null)
         // Keep an existing link for state observation. No background motion sender.
         if(value && wanted && !mutable.value.connected) { retry?.cancel(); open() }
     }
@@ -220,13 +220,13 @@ class OperatorViewModel(application: Application):AndroidViewModel(application) 
     fun page(value:Page) {
         stopManual("page_changed")
         underController.stop("page_changed")
-        mutable.value=mutable.value.copy(page=value,picking=false,candidate=null,deleteTarget=null)
+        mutable.value=mutable.value.copy(page=value,picking=false,candidate=null,deleteTarget=null,cleaningSpeedDraft=null)
         updateUnderVisibility()
         if(value==Page.MAPS && mutable.value.canMapping("list")) mapping("list")
     }
     fun taskKind(value:String) {
         val s=mutable.value
-        if(s.canSelectTask && value in setOf("rectangle","l")) mutable.value=s.copy(taskKind=value,candidate=null)
+        if(s.canSelectTask && value in setOf("rectangle","l")) mutable.value=s.copy(taskKind=value,candidate=null,cleaningSpeedDraft=null)
     }
     private fun updateManual(change:(ManualIntent)->ManualIntent) {
         // Examine/clear the OLD lease before reading an event's base state. A speed
@@ -270,7 +270,7 @@ class OperatorViewModel(application: Application):AndroidViewModel(application) 
         val s=mutable.value
         // send() may synchronously report a failure and reduce disconnected state.
         // Clear intent first so that callback cannot be overwritten by this snapshot.
-        mutable.value=s.copy(driving=false,manual=s.manual.cleared())
+        mutable.value=s.copy(driving=false,manual=s.manual.cleared(),cleaningSpeedDraft=null)
         manualSender.clear(reason,sendStop=false)
         // An observing client must not seize the gateway with an unsolicited STOP.
         if(s.driving || s.manual.active) {
@@ -286,7 +286,7 @@ class OperatorViewModel(application: Application):AndroidViewModel(application) 
     }
     fun stopSurfaceExplicit() {
         val s=mutable.value
-        mutable.value=s.copy(driving=false,manual=s.manual.cleared())
+        mutable.value=s.copy(driving=false,manual=s.manual.cleared(),cleaningSpeedDraft=null)
         manualSender.clear("operator",sendStop=false)
         val sent=s.operator && connection?.send(packet("op" to "manual_stop","reason" to "operator"))==true
         log(if(sent) "已请求停止水面手动输出；自动任务需使用暂停或取消"
@@ -313,12 +313,24 @@ class OperatorViewModel(application: Application):AndroidViewModel(application) 
         submit(if(action=="resume") JsonObject(fields+packet("run_id" to s.task.str("run_id"))) else fields)
     }
     fun setForwardBoost(enabled:Boolean) {
-        val s=mutable.value
+        val s=StateReducer.tick(mutable.value,SystemClock.elapsedRealtime())
+        mutable.value=s
         if(s.canSetForwardBoost && s.forwardBoostEnabled!=enabled)
             submit(packet("op" to "task","action" to "set_forward_boost","task_type" to s.taskKind,"enabled" to enabled))
         // Do not copy the requested value into telemetry. The gateway waits for the
         // controller's post-request status before its final reply; pending survives
         // timeout/disconnection and is never cleared by a coincidentally equal value.
+    }
+    fun previewCleaningSpeed(value:Int) {
+        val s=StateReducer.tick(mutable.value,SystemClock.elapsedRealtime())
+        mutable.value=if(s.canSetCleaningSpeed && value in 0..100) s.copy(cleaningSpeedDraft=value) else s
+    }
+    fun cancelCleaningSpeedEdit() {mutable.value=mutable.value.copy(cleaningSpeedDraft=null)}
+    fun setCleaningSpeed(value:Int) {
+        val s=StateReducer.tick(mutable.value,SystemClock.elapsedRealtime())
+        mutable.value=s.copy(cleaningSpeedDraft=null)
+        if(s.canSetCleaningSpeed && value in 0..100 && s.cleaningSpeed!=value)
+            submit(packet("op" to "task","action" to "set_cleaning_speed","task_type" to s.taskKind,"value" to value))
     }
     fun selectMap(name:String,snapshotId:String="") {
         if(mutable.value.pending.isEmpty())
@@ -360,7 +372,8 @@ class OperatorViewModel(application: Application):AndroidViewModel(application) 
         val s=mutable.value; val id=UUID.randomUUID().toString()
         val command=JsonObject(base+mapOf("request_id" to JsonPrimitive(id)))
         if(base.str("op")=="mapping" && base.str("action")=="preview") previewRequestId=id
-        val pending=Pending(id,command,SystemClock.elapsedRealtime(),s.task.str("run_id"),s.localization.long("initial_pose_stamp_ns"),s.task.resumeSequence ?: -1)
+        val pending=Pending(id,command,SystemClock.elapsedRealtime(),s.task.str("run_id"),s.localization.long("initial_pose_stamp_ns"),s.task.resumeSequence ?: -1,
+            speedMap=s.task.str("map_id"),speedRuntimeSession=s.runtime.str("session_id"),speedGatewaySession=s.stream.gatewaySession)
         mutable.value=s.copy(pending=s.pending+(id to pending))
         if(connection?.send(command)!=true) {
             mutable.value=mutable.value.copy(pending=mutable.value.pending-id)
@@ -451,8 +464,14 @@ class OperatorViewModel(application: Application):AndroidViewModel(application) 
                 val id=p.str("request_id")
                 val request=s.pending[id]
                 if(!p.flag("pending")) {
-                    // A successful service reply must not leave pre-operation readiness usable.
-                    mutable.value=s.copy(pending=s.pending-id,receivedAt=if(p.flag("success") && request!=null && !request.readOnly) -1 else s.receivedAt)
+                    if(request?.action=="set_cleaning_speed" && request.command.str("op")=="task" && p.flag("success")) {
+                        // Retain the lock until both the final reply and same-map, post-request readback exist.
+                        mutable.value=StateReducer.tick(s,SystemClock.elapsedRealtime()).copy(
+                            pending=s.pending+(id to request.copy(speedReplyReceived=true))).resolveCleaningSpeedPending()
+                    } else {
+                        // A successful service reply must not leave pre-operation readiness usable.
+                        mutable.value=s.copy(pending=s.pending-id,receivedAt=if(p.flag("success") && request!=null && !request.readOnly) -1 else s.receivedAt)
+                    }
                 }
                 log(p.str("message",if(p.flag("success")) "请求已处理，请查看机器人状态" else "请求被拒绝"),LogSource.GATEWAY,
                     details=packet("op" to p["op"],"action" to p["action"],"request_id" to p["request_id"],"success" to p["success"],"pending" to p["pending"]))
