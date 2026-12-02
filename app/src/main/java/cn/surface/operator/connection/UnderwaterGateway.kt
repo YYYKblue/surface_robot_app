@@ -11,7 +11,8 @@ class UnderwaterGateway(
     private val url:String,
     private val onPacket:(String)->Unit,
     private val onStatus:(Boolean,String)->Unit,
-    private val webSocketFactory:WebSocket.Factory?=null
+    private val webSocketFactory:WebSocket.Factory?=null,
+    private val helloDevice:String=UNDERWATER_DEVICE
 ):GatewayConnection {
     private val latency=NetworkLatency()
     override val networkLatency:LatencySnapshot get()=latency.snapshot()
@@ -21,6 +22,8 @@ class UnderwaterGateway(
     @Volatile private var socket:WebSocket?=null
     @Volatile private var open=false
     @Volatile private var closed=false
+    @Volatile private var commandDevice:String?=null
+    internal fun acceptDevice(device:String) {commandDevice=device}
     override fun connect() {
         require(url.startsWith("ws://") || url.startsWith("wss://")) {"地址必须以 ws:// 或 wss:// 开头"}
         socket=(webSocketFactory ?: ObservedWebSocketFactory(http,latency)).newWebSocket(Request.Builder().url(url).build(),object:WebSocketListener() {
@@ -29,7 +32,7 @@ class UnderwaterGateway(
                     if(closed) {webSocket.cancel();return}
                     socket=webSocket;open=true
                     latency.connect()
-                    val hello=underwaterPacket("op" to "hello","version" to 1,"client" to "f1-operator-android")
+                    val hello=underwaterPacket("op" to "hello","version" to 1,"client" to "f1-operator-android","device" to helloDevice)
                     if(!webSocket.send(hello.toString())) {fail("水下握手发送失败");return}
                     onStatus(true,"水下已连接，等待协议握手")
                 }
@@ -46,11 +49,13 @@ class UnderwaterGateway(
     @Synchronized override fun send(value:JsonObject):Boolean {
         val target=socket ?: return false
         if(!open || closed) return false
+        val device=commandDevice ?: return false
         if(target.queueSize()>0) {
             fail("水下发送积压，已断开；重连后须重新按键")
             return false
         }
-        if(!target.send(value.toString())) {fail("水下发送失败");return false}
+        val outbound=JsonObject(value+packet("device" to device))
+        if(!target.send(outbound.toString())) {fail("水下发送失败");return false}
         return true
     }
     @Synchronized private fun fail(reason:String) {
@@ -69,7 +74,8 @@ class UnderwaterGateway(
 internal class UnderwaterDemoGateway(
     private val scope:CoroutineScope,
     private val onPacket:(String)->Unit,
-    private val onStatus:(Boolean,String)->Unit
+    private val onStatus:(Boolean,String)->Unit,
+    private val modern:Boolean=false
 ):GatewayConnection {
     private val lock=Any()
     private var job:Job?=null
@@ -78,14 +84,18 @@ internal class UnderwaterDemoGateway(
     private var direction="STOP"
     private var speed=0
     private var lastStop=""
+    private var model=UnderwaterModel.BLACK
+    private val device=if(modern) UNDERWATER_FLEET_DEVICE else UNDERWATER_DEVICE
+    private val firmware=if(modern) 0x42 else 6
     private val client="under-android-demo-client"
     private val session=java.util.UUID.randomUUID().toString()
     override fun connect() {
         synchronized(lock) {opened=true}
         onStatus(true,"水下模拟连接中")
-        onPacket(underwaterPacket("type" to "hello","session_id" to session,"client_id" to client,
-            "capabilities" to kotlinx.serialization.json.JsonArray(listOf(kotlinx.serialization.json.JsonPrimitive("under_manual_v1"))),
-            "drive_output" to packet("min" to 0,"max" to 100,"step" to 1,"firmware_protocol_version" to 6)).toString())
+        onPacket(underwaterPacket("type" to "hello","session_id" to session,"client_id" to client,"device" to device,
+            "capabilities" to kotlinx.serialization.json.JsonArray(
+                (listOf("under_manual_v1")+if(modern) listOf("h7_rs485") else emptyList()).map {kotlinx.serialization.json.JsonPrimitive(it)}),
+            "drive_output" to packet("min" to 0,"max" to 100,"step" to 1,"firmware_protocol_version" to firmware)).toString())
         job=scope.launch {
             var sequence=0L
             while(isActive) {
@@ -94,13 +104,16 @@ internal class UnderwaterDemoGateway(
                         "epoch" to 1,"state" to if(direction=="STOP") "READY" else "ACTIVE","available" to true,
                         "source" to "NANO","owner" to if(direction=="STOP") null else client,"armed" to true,"result" to "OK",
                         "reason" to "模拟就绪","last_stop_reason" to lastStop,"report_age_sec" to 0.0,
-                        "control_fresh" to true,"motion_enabled" to true,"firmware_protocol_version" to 6,
+                        "control_fresh" to true,"motion_enabled" to true,"firmware_protocol_version" to firmware,"model" to model.wireName,
                         "direction" to direction,"speed_percent" to speed,"stop_confirmed" to (direction=="STOP"))
                 }
-                onPacket(underwaterPacket("type" to "telemetry","session_id" to session,"sequence" to ++sequence,"state" to report).toString())
+                onPacket(underwaterPacket("type" to "telemetry","session_id" to session,"device" to device,"sequence" to ++sequence,"state" to report).toString())
                 delay(50)
             }
         }
+    }
+    fun selectModel(value:UnderwaterModel)=synchronized(lock) {
+        model=value;direction="STOP";speed=0;generation++
     }
     override fun send(value:JsonObject):Boolean=synchronized(lock) {
         if(!opened) return@synchronized false

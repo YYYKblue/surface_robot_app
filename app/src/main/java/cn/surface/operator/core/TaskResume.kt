@@ -47,6 +47,6 @@ val OperatorState.resumeConditionText:String get()=when {
     task.arr("resume_blockers").isNotEmpty() -> task.arr("resume_blockers").mapNotNull {it as? JsonObject}
         .map(::resumeBlockerText).distinct().joinToString("\n\n").ifBlank {"机器人未允许继续，请查看诊断"}
     !matchingTaskMap || !localization.flag("fresh") || !localization.flag("ready") -> "定位未就绪或地图不匹配，不能继续"
-    canResumeTask -> "可以继续原任务；路线、覆盖记录和提速设置保持。"
+    canResumeTask -> if(taskKind==AREA_PATROL) "可以继续原巡游任务，接入未完成航段。" else "可以继续原任务；路线、覆盖记录和提速设置保持。"
     else -> "控制器尚未确认可以继续；旧控制器需升级，无法恢复的任务请取消后重新开始。"
 }

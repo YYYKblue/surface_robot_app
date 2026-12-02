@@ -21,11 +21,11 @@ import java.util.concurrent.atomic.AtomicReference
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk=[34],qualifiers="w1280dp-h800dp-land-xhdpi")
 class CleaningSpeedConnectionTest {
-    private class Session:AutoCloseable {
+    private class Session(val initial:OperatorState=cleaningState()):AutoCloseable {
         val server=MockWebServer()
         val socket=AtomicReference<WebSocket>()
         val commands=CopyOnWriteArrayList<JsonObject>()
-        var telemetry=cleaningState().telemetry
+        var telemetry=initial.telemetry
         val controller=Robolectric.buildActivity(MainActivity::class.java).setup().visible()
         val vm=ViewModelProvider(controller.get())[OperatorViewModel::class.java]
         init {
@@ -35,7 +35,7 @@ class CleaningSpeedConnectionTest {
                     if(p.str("op")=="hello") {
                         socket.set(webSocket)
                         webSocket.send(packet("type" to "hello","protocol" to "f1-operator-v1","client_id" to "me","session_id" to "gateway-a",
-                            "capabilities" to JsonArray(cleaningState().capabilities.map(::JsonPrimitive))).toString())
+                            "capabilities" to JsonArray(initial.capabilities.map(::JsonPrimitive))).toString())
                     } else commands.add(p)
                 }
             })
@@ -50,7 +50,7 @@ class CleaningSpeedConnectionTest {
             repeat(150) {pump();if(condition()) return};fail("Timed out: $description")
         }
         fun reply(request:JsonObject,success:Boolean,pending:Boolean=false) {
-            socket.get().send(packet("type" to "reply","op" to "task","action" to "set_cleaning_speed","task_type" to request.str("task_type"),
+            socket.get().send(packet("type" to "reply","op" to "task","action" to request.str("action"),"task_type" to request.str("task_type"),
                 "request_id" to request.str("request_id"),"success" to success,"pending" to pending,"message" to "speed test reply").toString())
         }
         fun speeds()=commands.filter {it.str("action")=="set_cleaning_speed"}
@@ -75,7 +75,7 @@ class CleaningSpeedConnectionTest {
             assertEquals(JsonPrimitive(75),first["value"]);assertEquals("rectangle",first.str("task_type"))
             assertFalse(first.containsKey("enabled"));assertTrue(first.str("request_id").isNotBlank())
             s.reply(first,true)
-            s.until("reply recorded") {vm.state.value.cleaningSpeedPending?.speedReplyReceived==true}
+            s.until("reply recorded") {vm.state.value.cleaningSpeedPending?.settingReplyReceived==true}
             assertFalse(vm.state.value.canStart);assertEquals(0,vm.state.value.cleaningSpeed)
             s.telemetry=cleaningState(value=74).telemetry
             s.until("mismatched readback") {vm.state.value.cleaningSpeed==74}
@@ -95,6 +95,47 @@ class CleaningSpeedConnectionTest {
             s.until("readback then reply confirmed") {vm.state.value.pending.isEmpty() && vm.state.value.canStart}
             val capture=File("build/reports/contracts/cleaning-speed-wire.json")
             capture.parentFile?.mkdirs();capture.writeText(JsonArray(s.speeds()).toString())
+        }
+    }
+
+    @Test fun patrolSpacingAcrossWebSocketWaitsForMatchingReadbackAndNeverReplays() {
+        Session(patrolState()).use {s ->
+            val vm=s.vm
+            s.until("patrol capability") {vm.state.value.canSelectTask}
+            vm.taskKind(AREA_PATROL)
+            vm.editLaneSpacing("0.35")
+            vm.task("start")
+            vm.applyLaneSpacing()
+            s.until("spacing on the wire") {s.commands.isNotEmpty()}
+            val setting=s.commands.single()
+            assertEquals("set_lane_spacing",setting.str("action"))
+            assertEquals(JsonPrimitive(.35),setting["spacing_m"])
+            assertEquals(AREA_PATROL,setting.str("task_type"))
+            s.reply(setting,true)
+            s.until("spacing reply") {vm.state.value.pending[setting.str("request_id")]?.settingReplyReceived==true}
+            assertFalse(vm.state.value.canStart)
+            s.telemetry=patrolState(spacing=.35).telemetry
+            s.until("matching readback") {vm.state.value.canStart}
+            vm.task("start")
+            s.until("start") {s.commands.size==2}
+            s.telemetry=patrolState(phase="PATROLLING",spacing=.35,run="patrol-1").telemetry
+            s.until("active patrol") {vm.state.value.canTaskAction("pause")}
+            vm.task("pause")
+            s.until("pause") {s.commands.size==3}
+            s.telemetry=patrolState(phase="PAUSED",spacing=.35,run="patrol-1").telemetry
+            s.until("paused") {vm.state.value.canResumeTask}
+            vm.task("resume")
+            s.until("resume") {s.commands.size==4}
+            assertEquals("patrol-1",s.commands.last().str("run_id"))
+            s.reply(s.commands.last(),true)
+            s.telemetry=patrolState(phase="PATROLLING",spacing=.35,run="patrol-1").telemetry
+            s.until("can cancel") {vm.state.value.pending.isEmpty() && vm.state.value.canTaskAction("cancel")}
+            vm.task("cancel")
+            s.until("cancel") {s.commands.size==5}
+            s.reconnect()
+            assertEquals(listOf("set_lane_spacing","start","pause","resume","cancel"),s.commands.map {it.str("action")})
+            val capture=File("build/reports/contracts/patrol-wire.json")
+            capture.parentFile?.mkdirs();capture.writeText(JsonArray(s.commands).toString())
         }
     }
 
@@ -120,7 +161,7 @@ class CleaningSpeedConnectionTest {
             s.telemetry=JsonObject(s.telemetry+packet("runtime" to packet("session_id" to "runtime-b")))
             s.until("changed runtime") {vm.state.value.runtime.str("session_id")=="runtime-b"}
             s.reply(second,true)
-            s.until("ack retained on changed runtime") {vm.state.value.cleaningSpeedPending?.speedReplyReceived==true}
+            s.until("ack retained on changed runtime") {vm.state.value.cleaningSpeedPending?.settingReplyReceived==true}
             repeat(3) {s.pump()};assertEquals(1,vm.state.value.pending.size);assertFalse(vm.state.value.canStart)
             vm.clearUncertain();assertTrue(vm.state.value.pending.isEmpty());assertEquals(2,s.speeds().size)
         }

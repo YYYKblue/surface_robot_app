@@ -20,6 +20,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import cn.surface.operator.core.UnderwaterState
 import cn.surface.operator.core.LatencySnapshot
+import cn.surface.operator.core.UnderwaterModel
+import cn.surface.operator.core.UNDERWATER_DEVICE
 import kotlin.math.roundToInt
 
 /** Independent controls: surface task, map and lease state never enter this panel. */
@@ -28,7 +30,8 @@ import kotlin.math.roundToInt
     direction:(String)->Unit,
     speed:(Int)->Unit,
     stop:(String)->Unit,
-    settings:()->Unit
+    settings:()->Unit,
+    model:(UnderwaterModel)->Unit={}
 ) {
     Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(10.dp)) {
         Text("水下机器人",style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold,color=Ink)
@@ -38,6 +41,14 @@ import kotlin.math.roundToInt
             Text(s.blockReason ?: "可操作 · 与水面控制独立",Modifier.fillMaxWidth().padding(10.dp),style=MaterialTheme.typography.bodySmall,color=Ink)
         }
         if(!s.connected) OutlinedButton(settings,modifier=Modifier.fillMaxWidth()) {Text("设置水下连接")}
+        if(s.connected && s.device!=UNDERWATER_DEVICE) {
+            Text("水下机型",fontWeight=FontWeight.SemiBold,color=Ink)
+            Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                UnderwaterModel.entries.forEach {option ->
+                    FilterChip(s.selectedModel==option,{model(option)},label={Text(option.label)},enabled=!s.pairedTask)
+                }
+            }
+        }
         UnderwaterDirectionPad(s,direction,stop)
         Button({stop("under_button")},modifier=Modifier.fillMaxWidth().heightIn(min=48.dp),
             colors=ButtonDefaults.buttonColors(containerColor=Danger)) {Text("水下手动停止")}
@@ -54,7 +65,8 @@ import kotlin.math.roundToInt
         }
         Text(s.feedback,style=MaterialTheme.typography.bodySmall,color=Muted)
         Text("按住运行，松开停止；← / → 为左转 / 右转。0% 会清除方向，调高后需重新按键。",style=MaterialTheme.typography.bodySmall,color=Muted)
-        Text("前进时前滚刷随动；运动时顶升目标 40%。百分比不是实测速度。遥控接管时，App 停止不覆盖遥控输出，需遥控回中停车。",style=MaterialTheme.typography.bodySmall,color=Muted)
+        val note=if(s.device==UNDERWATER_DEVICE) "前进时前滚刷随动，运动时顶升目标 40%。" else ""
+        Text("${note}百分比表示输出幅度。遥控接管时需使用遥控器回中停车。",style=MaterialTheme.typography.bodySmall,color=Muted)
     }
 }
 

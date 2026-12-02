@@ -33,7 +33,9 @@ if args.captured:
 for message in fixtures:
     parsed = decode(json.dumps(message, ensure_ascii=False))
     assert parsed['op'] == message['op']
-    if message.get('action') in ('set_forward_boost', 'set_cleaning_speed', 'resume', 'delete', 'unload'):
+    if message.get('action') in ('set_forward_boost', 'set_cleaning_speed', 'set_lane_spacing', 'resume', 'delete', 'unload'):
+        assert parsed == message
+    if message.get('task_type') == 'area_patrol':
         assert parsed == message
     if message['op'] == 'manual_input':
         value = parsed['input']

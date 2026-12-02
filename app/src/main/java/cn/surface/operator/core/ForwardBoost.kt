@@ -7,7 +7,7 @@ private fun JsonObject.strictBoolean(key:String):Boolean? =
 
 val OperatorState.forwardBoostSupported get()="forward_boost" in capabilities
 val OperatorState.forwardBoostEnabled:Boolean? get()=
-    if(forwardBoostSupported && fresh && task.flag("fresh")) task.strictBoolean("forward_boost_enabled") else null
+    if(taskKind!=AREA_PATROL && forwardBoostSupported && fresh && task.flag("fresh")) task.strictBoolean("forward_boost_enabled") else null
 val OperatorState.forwardBoostPending get()=pending.values.firstOrNull {
     it.command.str("op")=="task" && it.action=="set_forward_boost" && it.command.str("task_type")==taskKind
 }

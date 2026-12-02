@@ -37,7 +37,7 @@ private class ScreenTrackCache {
     var paths:List<Path> = emptyList(); private set
     var dots:List<Offset> = emptyList(); private set
     fun update(lines:List<List<Point>>,grid:GridMap,width:Float,height:Float,zoom:Float,pan:Offset,tr:MapTransform) {
-        val nextKey=listOf(grid.width,grid.height,grid.resolution,grid.origin,grid.yaw,width,height,zoom,pan)
+        val nextKey=listOf(grid.width,grid.height,grid.resolution,grid.origin,grid.yaw,width,height,zoom,pan,tr.scale,tr.left,tr.bottom)
         if(owner===lines && key==nextKey) return
         owner=lines;key=nextKey
         val nextPaths=mutableListOf<Path>();val nextDots=mutableListOf<Offset>()
@@ -75,11 +75,27 @@ fun MapPanel(state:OperatorState,onPose:(Pose?)->Unit,modifier:Modifier=Modifier
     val mapMatchesRuntime=state.mapMatchesRuntime
     val task=state.task
     val actual=task.obj("actual_track")
-    val trackLines=remember(ReferenceKey(actual),grid?.frame,task.str("map_id"),task.str("run_id"),state.matchingTaskMap,mapMatchesRuntime,showTrack,preview!=null) {
+    val actualLines=remember(ReferenceKey(actual),grid?.frame,task.str("map_id"),task.str("run_id"),state.matchingTaskMap,mapMatchesRuntime,showTrack,preview!=null) {
         if(grid!=null && preview==null && showTrack && state.matchingTaskMap && mapMatchesRuntime) actualTrackPolylines(task,grid) else emptyList()
     }
+    val survey=when {
+        grid?.frame!="map" -> emptyList()
+        preview!=null -> preview.savedSurvey
+        !mapMatchesRuntime || state.mapSession.isEmpty() || state.mapSession!=state.runtime.str("session_id") -> emptyList()
+        state.h7Navigation && state.runtime.str("mode")=="localization" -> state.h7ActualTrack
+        else -> state.stream.surveys[state.mapSession].orEmpty()
+    }
+    val trackLines=if(preview!=null || showTrack && actualLines.isEmpty()) survey else actualLines
+    val plan=if(state.h7Navigation) state.h7Plan else task.obj("patrol_plan")
+    val readyPlan=if(state.h7Navigation) plan.isNotEmpty() else task.flag("fresh") && state.matchingTaskMap
+    val planLines=remember(plan,grid?.frame,readyPlan,state.fresh,preview!=null) {
+        if(preview==null && state.fresh && readyPlan && grid?.frame=="map")
+            plan.arr("points").polylines() else emptyList()
+    }
+    val bounds=remember(grid,ReferenceKey(survey)) {grid?.displayBounds(survey)}
+    val screenPlan=remember {ScreenTrackCache()}
     val screenTracks=remember {ScreenTrackCache()}
-    val transform=grid?.let { MapTransform(it,pixels.width.toDouble(),pixels.height.toDouble(),zoom.toDouble(),Point(pan.x.toDouble(),pan.y.toDouble())) }
+    val transform=grid?.let { MapTransform(it,pixels.width.toDouble(),pixels.height.toDouble(),zoom.toDouble(),Point(pan.x.toDouble(),pan.y.toDouble()),bounds!!) }
     val currentTransform by rememberUpdatedState(transform)
     val currentPoseCallback by rememberUpdatedState(onPose)
     val picking=preview==null && state.picking && grid===incomingGrid
@@ -96,6 +112,9 @@ fun MapPanel(state:OperatorState,onPose:(Pose?)->Unit,modifier:Modifier=Modifier
                 }
             },enabled=livePose && grid!=null && state.telemetry.obj("pose").isNotEmpty()) { Text("船体回中") }
         }
+        if(preview==null) Text(if(state.h7Navigation) {
+            if(state.fresh && state.telemetry.flag("h7_localized")) "FAST-LIO 定位已就绪" else "等待 FAST-LIO 定位"
+        } else state.rtkText,Modifier.padding(horizontal=12.dp),style=MaterialTheme.typography.labelMedium,color=Muted)
         Row(Modifier.padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically) {
             if(preview==null) FilterChip(showTrack,{showTrack=!showTrack},label={Text("历史轨迹")})
             Spacer(Modifier.weight(1f))
@@ -128,7 +147,7 @@ fun MapPanel(state:OperatorState,onPose:(Pose?)->Unit,modifier:Modifier=Modifier
                     zoom=newZoom
                 }
             }) {
-                val tr=grid?.let {MapTransform(it,size.width.toDouble(),size.height.toDouble(),zoom.toDouble(),Point(pan.x.toDouble(),pan.y.toDouble()))}
+                val tr=grid?.let {MapTransform(it,size.width.toDouble(),size.height.toDouble(),zoom.toDouble(),Point(pan.x.toDouble(),pan.y.toDouble()),bounds!!)}
                 if(tr!=null) {
                     drawImage(display.image,dstOffset=IntOffset(tr.left.roundToInt(),(tr.bottom-grid.height*grid.resolution*tr.scale).roundToInt()),
                         dstSize=IntSize((grid.width*grid.resolution*tr.scale).roundToInt().coerceAtLeast(1),(grid.height*grid.resolution*tr.scale).roundToInt().coerceAtLeast(1)),filterQuality=FilterQuality.None)
@@ -142,10 +161,13 @@ fun MapPanel(state:OperatorState,onPose:(Pose?)->Unit,modifier:Modifier=Modifier
                             lineTo(p.x-length*.65f*cos(a-.75).toFloat(),p.y+length*.65f*sin(a-.75).toFloat());close()
                         };drawPath(path,color);drawPath(path,Color.White,style=Stroke(2f))
                     }
+                    screenPlan.update(planLines,grid,size.width,size.height,zoom,pan,tr)
+                    screenPlan.paths.forEach {drawPath(it,Color(0xFF3973AB),style=Stroke(2.dp.toPx(),
+                        pathEffect=PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(),4.dp.toPx()))))}
+                    screenTracks.update(trackLines,grid,size.width,size.height,zoom,pan,tr)
+                    screenTracks.paths.forEach {drawPath(it,Teal,style=Stroke(2.5.dp.toPx()))}
+                    screenTracks.dots.forEach {drawCircle(Teal,1.5.dp.toPx(),it)}
                     if(preview==null) {
-                        screenTracks.update(trackLines,grid,size.width,size.height,zoom,pan,tr)
-                        screenTracks.paths.forEach {drawPath(it,Teal,style=Stroke(2.5.dp.toPx()))}
-                        screenTracks.dots.forEach {drawCircle(Teal,1.5.dp.toPx(),it)}
                         val pose=state.telemetry.obj("pose")
                         if(livePose && pose.isNotEmpty()) arrow(pose.num("x",Double.NaN),pose.num("y",Double.NaN),pose.num("yaw",Double.NaN),Teal)
                         state.candidate?.takeIf {it.revision==grid.revision}?.let {arrow(it.x,it.y,it.yaw,Color(0xFF9252B5))}
@@ -162,7 +184,14 @@ fun MapPanel(state:OperatorState,onPose:(Pose?)->Unit,modifier:Modifier=Modifier
             }
             if(preview==null && grid!=null && !state.fresh) Text("遥测已过期 · 仅显示地图与历史轨迹",Modifier.align(Alignment.BottomCenter).background(Color(0xFFEADCC6)).padding(8.dp))
         }
-        Text(if(preview!=null) "独立预览 · 不叠加当前机器人位置" else "绿色箭头：机器人位置 · 绿线：实际轨迹",
+        Text(when {
+            preview!=null -> if(survey.isEmpty()) "独立预览 · 不叠加当前机器人位置" else "保存地图与建图航迹"
+            state.h7Navigation && planLines.isNotEmpty() -> "蓝色虚线：计划航线 · 绿线：水面实际轨迹"
+            state.h7Navigation && state.runtime.str("mode")=="localization" && trackLines.isNotEmpty() -> "绿线：水面实际轨迹"
+            planLines.isNotEmpty() -> if(actualLines.isEmpty() && trackLines.isNotEmpty()) "蓝色虚线：计划航线 · 绿线：测绘航迹" else "蓝色虚线：计划航线 · 绿线：本次实际轨迹"
+            trackLines.isNotEmpty() && actualLines.isEmpty() -> "绿色箭头：机器人位置 · 绿线：测绘航迹"
+            else -> "绿色箭头：机器人位置 · 绿线：实际轨迹"
+        },
             Modifier.padding(12.dp),style=MaterialTheme.typography.labelMedium,color=Muted)
     }
 }

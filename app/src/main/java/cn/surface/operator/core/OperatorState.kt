@@ -3,12 +3,13 @@ package cn.surface.operator.core
 import kotlinx.serialization.json.*
 
 enum class Page(val title: String, val symbol: String) {
-    TASK("清洗作业","◈"), MANUAL("手动驾驶","✥"), MAPPING("建图","▧"), MAPS("地图库","▦"), DIAGNOSTICS("诊断","≋"), SETTINGS("连接设置","⚙")
+    TASK("自动任务","◈"), MANUAL("手动驾驶","✥"), MAPPING("建图","▧"), MAPS("地图库","▦"),
+    WATER("水质","≈"), CAMERAS("摄像头","▣"), DIAGNOSTICS("诊断","≋"), SETTINGS("连接设置","⚙")
 }
 data class Pending(val id: String, val command: JsonObject, val sentAt: Long,
                    val oldRun: String="", val oldPoseStamp: Long=0, val oldResumeSequence:Long=-1,
-                   val speedMap:String="", val speedRuntimeSession:String="", val speedGatewaySession:String="",
-                   val speedReplyReceived:Boolean=false) {
+                   val settingMap:String="", val settingRuntimeSession:String="", val settingGatewaySession:String="",
+                   val settingReplyReceived:Boolean=false) {
     val action get()=command.str("action")
     val readOnly get()=command.str("op")=="mapping" && action in setOf("list","preview")
 }
@@ -19,7 +20,7 @@ data class OperatorState(
     val telemetry: JsonObject=EMPTY, val receivedAt: Long=-1, val now: Long=0,
     val map: GridMap?=null, val mapSession: String="", val preview: GridMap?=null, val previewName: String="",
     val page: Page=Page.TASK, val taskKind: String="rectangle",
-    val cleaningSpeedDraft:Int?=null,
+    val cleaningSpeedDraft:Int?=null, val laneSpacingDraft:String?=null,
     val restoreTaskSelection: Boolean=true,
     val manual: ManualIntent=ManualIntent(), val driving: Boolean=false,
     val foreground: Boolean=true, val picking: Boolean=false, val candidate: Pose?=null,
@@ -27,6 +28,7 @@ data class OperatorState(
     val selectedMap: String="", val message: String="请连接机器人，或进入模拟模式", val logs: List<DiagnosticEntry> = emptyList(),
     val selectedSnapshotId:String="", val deleteTarget:MapSelection?=null,
     val exportingLogs:Boolean=false,
+    val robot:RobotProfile=RobotProfile.A,
     val stream:StreamState=StreamState()
 ) {
     val fresh get()=connected && receivedAt>=0 && now-receivedAt in 0..799
@@ -51,7 +53,7 @@ data class OperatorState(
     val canDrive get()=manualAllowed && driving
     val canSelectTask get()=operator && !busy && pending.isEmpty() && !picking
     val canPose get()=operator && foreground && taskSupported && !busy && pending.isEmpty() && mapMatchesRuntime && map?.frame=="map" && map.revision>0 && telemetry.flag("can_set_initial_pose")
-    val canStart get()=operator && foreground && taskSupported && !busy && pending.isEmpty() && cleaningSpeedDraft==null && !picking && mapMatchesRuntime && task.flag("fresh") && task.flag("can_start")
+    val canStart get()=operator && foreground && taskSupported && !busy && pending.isEmpty() && cleaningSpeedDraft==null && patrolReadyToStart && !picking && mapMatchesRuntime && task.flag("fresh") && task.flag("can_start")
     fun canTaskAction(action: String): Boolean {
         if(action !in setOf("start","pause","resume","stop","cancel")) return false
         if(action=="start") return canStart
@@ -62,6 +64,7 @@ data class OperatorState(
         val active=telemetry.arr("active_tasks").any { (it as? JsonPrimitive)?.content==taskKind }
         val starting=pending.values.any { it.command.str("op")=="task" && it.action in setOf("start","resume") && it.command.str("task_type")==taskKind }
         val known=task.flag("fresh") && task.str("phase")=="PAUSED"
+        if(action=="pause" && taskKind==AREA_PATROL && task.str("phase")!="PATROLLING") return false
         if(action=="pause" && taskResumeSupported)
             return pending.isEmpty() && active && task.flag("fresh") && task.str("phase") !in setOf("IDLE","CANCELLED","STOPPED","COMPLETE","PAUSED","ACQUIRING")
         if(action=="cancel" && taskResumeSupported) return active || starting || known
@@ -74,9 +77,19 @@ data class OperatorState(
         if(read && runtime.obj("operation").isNotEmpty()) return false
         if(!read && (!operator || busy)) return false
         val mode=runtime.str("mode")
+        if(h7Navigation) return when(action) {
+            "list" -> true
+            "preview" -> selectedEntry.flag("valid")
+            "start" -> mode=="idle" && runtime.flag("scan_fresh")
+            "save_end" -> mode=="mapping"
+            "load" -> mode=="idle" && selectedEntry.flag("valid")
+            "unload" -> "map_unload" in capabilities && mode in setOf("localization","error")
+            "delete" -> mode=="idle" && mapDeleteBlockReason==null
+            else -> false
+        }
         return when(action) {
             "start" -> mode!="mapping" && runtime.flag("scan_fresh")
-            "save","save_end" -> mode=="mapping" && runtime.flag("scan_fresh") && runtime.flag("map_available") && runtime.flag("pose_fresh")
+            "save","save_end" -> mode=="mapping" && (runtime.flag("scan_fresh") || runtime.obj("survey").str("source")=="gnss_imu") && runtime.flag("map_available") && runtime.flag("pose_fresh")
             "discard" -> mode=="mapping"
             "load" -> mode!="mapping" && selectedEntry.flag("valid")
             "preview" -> selectedEntry.flag("valid")
@@ -99,10 +112,11 @@ object StateReducer {
     fun disconnected(s: OperatorState, reason: String)=s.copy(connected=false,connection=reason,
         networkLatency=LatencySnapshot(),
         clientId="",capabilities=emptySet(),receivedAt=-1,driving=false,manual=s.manual.cleared(),picking=false,candidate=null,
-        deleteTarget=null,preview=null,previewName="",cleaningSpeedDraft=null)
+        deleteTarget=null,preview=null,previewName="",cleaningSpeedDraft=null,laneSpacingDraft=null)
     fun hello(s:OperatorState,p:JsonObject):OperatorState {
         val next=StreamReducer.hello(s,p)
-        return if(next===s) s else next.copy(restoreTaskSelection=true,deleteTarget=null,preview=null,previewName="",cleaningSpeedDraft=null,
+        return if(next===s) s else next.copy(restoreTaskSelection=true,deleteTarget=null,preview=null,previewName="",cleaningSpeedDraft=null,laneSpacingDraft=null,
+            taskKind=next.taskKind.takeIf(next::supportsTaskKind) ?: "rectangle",
             manual=next.manual.copy(speed=next.normalizedManualSpeed()))
     }
     fun tracks(s:OperatorState,p:JsonObject):OperatorState=StreamReducer.tracks(s,p)
@@ -136,7 +150,7 @@ object StateReducer {
         var next=s.copy(telemetry=p,now=now,pending=remaining)
         if(changed) next=next.copy(deleteTarget=null,preview=null,previewName="")
         if(p.obj("runtime").str("mode")=="idle" && !p.obj("runtime").flag("map_available"))
-            next=next.copy(stream=next.stream.copy(tracks=emptyMap()))
+            next=next.copy(stream=next.stream.copy(tracks=emptyMap(),h7Layers=emptyMap()))
         // A ready Nano can already belong to a new F103 control epoch. Never
         // carry the previous hold across RC takeover or serial reconnection.
         if(s.manualControlIdentity!=null && s.manualControlIdentity!=next.manualControlIdentity)
@@ -147,6 +161,8 @@ object StateReducer {
             p.obj("runtime").let { it.isNotEmpty() && !it.flag("map_available") }) && s.stream.mapReceivedAt<=receivedAt)
             next=next.copy(map=null,picking=false,candidate=null)
         if(changed || oldSession.isEmpty() && nextSession.isNotEmpty()) next=next.copy(stream=next.stream.copy(
+            surveys=next.stream.surveys-oldSession,
+            h7Layers=next.stream.h7Layers-oldSession,
             retiredRuntimeSessions=retire(next.stream.retiredRuntimeSessions,oldSession,16),runtimeChangedAt=receivedAt))
         // A new observer defaults to rectangle, but the robot may already be
         // running an open-wall task. Focus the sole known active controller so
@@ -156,9 +172,9 @@ object StateReducer {
         if(next.fresh && s.pending.isEmpty() && !s.picking) {
             val active=p.arr("active_tasks")
             val activeKind=active.singleOrNull()?.let {it as? JsonPrimitive}?.contentOrNull
-                ?.takeIf {it in setOf("rectangle","l")}
+                ?.takeIf {next.supportsTaskKind(it)}
             val pausedKind=if(next.restoreTaskSelection && active.isEmpty())
-                listOf("rectangle","l").filter {kind ->
+                taskNames.keys.filter(next::supportsTaskKind).filter {kind ->
                     val task=p.obj("tasks").obj(kind)
                     task.flag("fresh") && task.str("phase")=="PAUSED" && task.str("run_id").isNotEmpty()
                 }.singleOrNull() else null
@@ -171,9 +187,11 @@ object StateReducer {
             next=next.copy(manual=next.manual.copy(thrust=false))
         if(!next.canDrive) next=next.copy(driving=false,manual=next.manual.cleared())
         if(!next.canPose) next=next.copy(picking=false,candidate=null)
-        next=next.resolveCleaningSpeedPending()
+        next=next.resolveTaskSettingPending()
         if(changed || mapChanged || next.taskKind!=s.taskKind || !next.canSetCleaningSpeed)
             next=next.copy(cleaningSpeedDraft=null)
+        if(changed || mapChanged || next.taskKind!=s.taskKind || !next.canEditLaneSpacing || next.laneSpacing!=s.laneSpacing)
+            next=next.copy(laneSpacingDraft=null)
         return next
     }
     fun tick(s: OperatorState, now: Long): OperatorState {
@@ -181,11 +199,12 @@ object StateReducer {
         if(!n.canDrive) n=n.copy(driving=false,manual=n.manual.cleared())
         if(!n.fresh) n=n.copy(picking=false,candidate=null)
         if(!n.canSetCleaningSpeed) n=n.copy(cleaningSpeedDraft=null)
+        if(!n.canEditLaneSpacing && n.laneSpacingDraft!=null) n=n.copy(laneSpacingDraft=null)
         return n
     }
 }
 
-val phaseLabels=mapOf("IDLE" to "待启动","ACQUIRING" to "获取控制权","ALIGN_START" to "调整船头方向",
+val phaseLabels=mapOf("PLANNING" to "正在规划航线","PATROLLING" to "水域巡游中","IDLE" to "待启动","ACQUIRING" to "获取控制权","ALIGN_START" to "调整船头方向",
     "APPROACH_START" to "确认起始范围","MOVE_START_ALONG" to "前后调整","MOVE_START_SIDE" to "侧移靠近",
     "ACQUIRE_WALL" to "确认墙面","DOCK_WALL" to "靠墙对齐","FOLLOW" to "沿墙清洗",
     "CORRECT_HEADING" to "航向纠偏","WAIT_WALL" to "等待墙面观测","EDGE_STOP" to "当前边结束",

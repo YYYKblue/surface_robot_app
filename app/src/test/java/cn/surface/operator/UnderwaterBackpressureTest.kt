@@ -43,6 +43,8 @@ class UnderwaterBackpressureTest {
             val gateway=UnderwaterGateway("ws://localhost:8766/",{}, {ok,_->status.add(ok)},factory)
             try {
                 gateway.connect();factory.open()
+                assertFalse(gateway.send(UnderwaterIntent("FORWARD",25,5).encode(1)))
+                gateway.acceptDevice(UNDERWATER_DEVICE)
                 assertTrue(gateway.send(UnderwaterIntent("FORWARD",25,5).encode(1)))
                 factory.socket.pending=1
                 val before=factory.socket.sent.size
@@ -67,6 +69,7 @@ class UnderwaterBackpressureTest {
         },factory)
         try {
             sender.bind(1,gateway);gateway.connect();factory.open()
+            gateway.acceptDevice(UNDERWATER_DEVICE)
             assertTrue(sender.activate(1));assertTrue(sender.arm(1))
             assertTrue(sender.update(1,UnderwaterIntent("FORWARD",25,5),1250.0))
             sender.pump()
@@ -84,7 +87,7 @@ class UnderwaterBackpressureTest {
         val factory=Factory();val status=mutableListOf<Boolean>()
         val gateway=UnderwaterGateway("ws://localhost:8766/",{}, {ok,_->status.add(ok)},factory)
         try {
-            gateway.connect();factory.open();factory.socket.reject=true
+            gateway.connect();factory.open();gateway.acceptDevice(UNDERWATER_DEVICE);factory.socket.reject=true
             assertFalse(gateway.send(UnderwaterIntent("FORWARD",25,5).encode(1)))
             assertTrue(factory.socket.cancelled)
             assertEquals(listOf(true,false),status)

@@ -10,11 +10,16 @@ parser.add_argument('--reference', default='reference/surface_robot_op2_underwat
 parser.add_argument('--captured', type=Path, help='Additional packets captured from Android WebSocket tests')
 args = parser.parse_args()
 sys.path.insert(0, str(root / args.reference))
-from under_control.protocol import decode_request
+from under_control.protocol import DEVICE, decode_request
 
-fixtures = json.loads((root / 'app/src/test/resources/outbound-underwater.json').read_text(encoding='utf-8'))
+fixtures = [message for message in json.loads(
+    (root / 'app/src/test/resources/outbound-underwater.json').read_text(encoding='utf-8'))
+    if message['device'] == DEVICE]
 if args.captured:
     fixtures += json.loads(args.captured.read_text(encoding='utf-8'))
+assert {message['op'] for message in fixtures} == {'hello', 'manual_input', 'manual_stop'}, (
+    f'Provide captured hello, manual_input and manual_stop packets for {DEVICE} with --captured'
+)
 for message in fixtures:
     assert decode_request(json.dumps(message, ensure_ascii=False)) == message
     assert message['op'] in ('hello', 'manual_input', 'manual_stop')

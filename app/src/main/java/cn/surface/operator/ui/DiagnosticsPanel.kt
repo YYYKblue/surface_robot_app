@@ -25,6 +25,7 @@ import kotlinx.serialization.json.*
 @Composable fun DiagnosticsPanel(s:OperatorState,vm:OperatorViewModel,modifier:Modifier=Modifier) {
     var expanded by remember {mutableStateOf(false)}
     var clearConfirm by remember {mutableStateOf(false)}
+    var resetSession by remember {mutableStateOf<String?>(null)}
     val save=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain"),vm::finishLogExport)
     Surface(modifier,shape=RoundedCornerShape(18.dp)) {
         Column(Modifier.fillMaxSize().padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
@@ -39,6 +40,15 @@ import kotlinx.serialization.json.*
                 },enabled=!s.exportingLogs) {Text(if(s.exportingLogs) "正在导出…" else "导出全部日志")}
                 OutlinedButton(onClick={expanded=true}) {Text("展开日志")}
                 TextButton(onClick={clearConfirm=true}) {Text("清空本地日志",color=Danger)}
+            }
+            if(s.h7Navigation) {
+                val devices=s.telemetry.obj("devices")
+                OutlinedButton({resetSession=s.stream.gatewaySession},enabled=s.canResetH7Devices) {
+                    Text("重启 Nano 基础设备")
+                }
+                devices.str("message").takeIf {it.isNotBlank()}?.let {
+                    Text(it,style=MaterialTheme.typography.bodySmall,color=Muted)
+                }
             }
             LogBrowser(s,vm,Modifier.weight(1f),showSummary=true)
         }
@@ -58,6 +68,13 @@ import kotlinx.serialization.json.*
         text={Text("清除当前 App 保留的记录，不删除机器人日志。已接收历史不会再次补入；需要留存请先导出。")},
         confirmButton={TextButton(onClick={clearConfirm=false;vm.clearLogs()}) {Text("清空",color=Danger)}},
         dismissButton={TextButton(onClick={clearConfirm=false}) {Text("返回")}})
+    resetSession?.let {session ->
+        AlertDialog(onDismissRequest={resetSession=null},title={Text("重启 Nano 基础设备？")},
+            text={Text("重启会中断当前定位、建图和作业。")},
+            confirmButton={TextButton(onClick={resetSession=null;vm.resetH7Devices(session)},
+                enabled=s.canResetH7Devices && session==s.stream.gatewaySession) {Text("确认重启",color=Danger)}},
+            dismissButton={TextButton(onClick={resetSession=null}) {Text("返回")}})
+    }
 }
 
 @Composable private fun LogBrowser(s:OperatorState,vm:OperatorViewModel,modifier:Modifier,showSummary:Boolean) {

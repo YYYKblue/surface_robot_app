@@ -23,7 +23,8 @@ import java.util.concurrent.atomic.AtomicReference
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk=[34])
 class UnderwaterConnectionTest {
-    private class Session(private val validHello:Boolean=true,private val enforceGeneration:Boolean=false):AutoCloseable {
+    private class Session(private val validHello:Boolean=true,private val enforceGeneration:Boolean=false,
+        private val device:String=UNDERWATER_DEVICE,private val robot:RobotProfile?=null):AutoCloseable {
         val server=MockWebServer()
         val socket=AtomicReference<WebSocket>()
         val commands=CopyOnWriteArrayList<Pair<Int,JsonObject>>()
@@ -35,11 +36,13 @@ class UnderwaterConnectionTest {
         val controller=UnderwaterController(scope,log={message,details->logs.add("$message $details")},clock={System.nanoTime()/1_000_000L})
         @Volatile private var link=0
         private var sequence=0L
+        private val firmware=if(device==UNDERWATER_DEVICE) 6 else 0x42
         @Volatile var report=packet("connected" to true,"connection_id" to "serial-1","control_generation" to 7,
             "epoch" to 3,"state" to "READY","available" to true,"source" to "NANO","owner" to null,
             "armed" to true,"result" to "OK","reason" to "ready","last_stop_reason" to "",
             "report_age_sec" to 0.0,"control_fresh" to true,"motion_enabled" to true,
-            "firmware_protocol_version" to 6,"direction" to "STOP","speed_percent" to 0,
+            "firmware_protocol_version" to firmware,"model" to if(firmware==6) null else "under_black",
+            "direction" to "STOP","speed_percent" to 0,
             "stop_confirmed" to true)
         init {
             // A safety stop can correctly cancel a socket with a queued motion frame.
@@ -56,10 +59,14 @@ class UnderwaterConnectionTest {
                     val p=wireJson.parseToJsonElement(text) as JsonObject
                     commands.add(current to p)
                     if(p.str("op")=="hello") {
+                        val expected=if(device==UNDERWATER_FLEET_DEVICE) UNDERWATER_DEVICE else device
+                        if(p.str("device")!=expected) {webSocket.close(1008,"wrong device");return}
+                        val capabilities=listOf("under_manual_v1")+
+                            if(device==UNDERWATER_FLEET_DEVICE) listOf("h7_rs485") else emptyList()
                         webSocket.send(packet("type" to "hello","protocol" to if(validHello) "under-operator-v1" else "f1-operator-v1",
-                            "device" to "h7_under_original_v6","session_id" to "service-$current","client_id" to "under-client-$current",
-                            "capabilities" to JsonArray(listOf(JsonPrimitive("under_manual_v1"))),
-                            "drive_output" to packet("min" to 0,"max" to 100,"step" to 1,"firmware_protocol_version" to 6)).toString())
+                            "device" to device,"session_id" to "service-$current","client_id" to "under-client-$current",
+                            "capabilities" to JsonArray(capabilities.map(::JsonPrimitive)),
+                            "drive_output" to packet("min" to 0,"max" to 100,"step" to 1,"firmware_protocol_version" to firmware)).toString())
                         socket.set(webSocket)
                     } else if(enforceGeneration && p.str("op")=="manual_stop") {
                         // Match upstream Session.stop: a manual_stop changes the control generation.
@@ -76,14 +83,14 @@ class UnderwaterConnectionTest {
             ++link
             sequence=0
             socket.set(null)
-            controller.connect(address)
+            controller.connect(address,robot=robot)
             controller.foreground(true) // ViewModel synchronization must not open a second handshaking socket.
             controller.visible(true)
         }
         @Synchronized fun update(vararg fields:Pair<String,Any?>) {report=JsonObject(report+packet(*fields))}
         fun send(fields:JsonObject=EMPTY) {
             socket.get()?.send(JsonObject(packet("type" to "telemetry","protocol" to "under-operator-v1",
-                "device" to "h7_under_original_v6","session_id" to "service-$link","sequence" to ++sequence,
+                "device" to device,"session_id" to "service-$link","sequence" to ++sequence,
                 "state" to report)+fields).toString())
         }
         fun pump(telemetry:Boolean=true) {
@@ -105,6 +112,39 @@ class UnderwaterConnectionTest {
             }
         }
         override fun close() {controller.close();scope.cancel();server.shutdown()}
+    }
+
+    @Test fun v4AndFleetUseNegotiatedDeviceAndModelChangesRevokeTheHold() {
+        for((device,robot) in listOf(UNDERWATER_V4_DEVICE to RobotProfile.A,UNDERWATER_FLEET_DEVICE to RobotProfile.B)) {
+            Session(device=device,robot=robot).use {s ->
+                s.ready()
+                assertEquals(UnderwaterModel.BLACK,s.controller.state.value.selectedModel)
+                s.controller.direction("FORWARD")
+                s.until("first negotiated input") {s.inputs().any {it.str("device")==device}}
+                s.update("model" to "under_blue","boot_id" to 8)
+                s.until("new model revokes previous touch") {
+                    !s.controller.state.value.canDrive && s.controller.state.value.direction=="STOP" &&
+                        s.controller.state.value.reportedModel==UnderwaterModel.BLUE
+                }
+                s.controller.selectModel(UnderwaterModel.BLUE)
+                s.ready()
+                s.controller.direction("LEFT")
+                s.until("new model requires new touch") {s.inputs().any {it.str("direction")=="LEFT"}}
+                s.controller.stop("operator")
+                s.until("stop uses negotiated device") {s.commands.any {it.second.str("op")=="manual_stop" &&
+                    it.second.str("reason")=="operator" && it.second.str("device")==device}}
+                if(device==UNDERWATER_V4_DEVICE) s.capture("underwater-v4-wire")
+            }
+        }
+    }
+
+    @Test fun robotAFallsBackToAnExistingV6GatewayOnASeparateConnection() {
+        Session(robot=RobotProfile.A).use {s ->
+            s.ready()
+            assertEquals(listOf(UNDERWATER_V4_DEVICE,UNDERWATER_DEVICE),
+                s.commands.map {it.second}.filter {it.str("op")=="hello"}.map {it.str("device")})
+            assertEquals(2,s.server.requestCount)
+        }
     }
 
     @Test fun independentProtocolFramesCarryCurrentGenerationAndOrderedSequence() {

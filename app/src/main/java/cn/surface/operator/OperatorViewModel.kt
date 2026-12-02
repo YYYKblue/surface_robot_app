@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import cn.surface.operator.connection.*
 import cn.surface.operator.core.*
 import cn.surface.operator.mock.DemoGateway
+import cn.surface.operator.mock.H7DemoGateway
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -15,10 +16,12 @@ import kotlinx.serialization.json.*
 import java.util.UUID
 
 class OperatorViewModel(application: Application):AndroidViewModel(application) {
-    private val mutable=MutableStateFlow(OperatorState())
-    val state=mutable.asStateFlow()
     private val preferences=application.getSharedPreferences("connection",0)
-    val savedUrl get()=preferences.getString("url","ws://192.168.1.188:8765")!!
+    private val initialRobot=RobotProfile.entries.firstOrNull {it.name==preferences.getString("robot",null)} ?: RobotProfile.A
+    private val mutable=MutableStateFlow(OperatorState(robot=initialRobot))
+    val state=mutable.asStateFlow()
+    private fun profileKey(name:String)=if(mutable.value.robot==RobotProfile.A) name else "b_$name"
+    val savedUrl get()=preferences.getString(profileKey("url"),null) ?: mutable.value.robot.surfaceUrl
     private var connection:GatewayConnection?=null
     @Volatile private var generation=0
     private var wanted=false
@@ -38,8 +41,9 @@ class OperatorViewModel(application: Application):AndroidViewModel(application) 
         syncLogs()
     })
     val underwater=underController.state
-    val savedUnderUrl get()=preferences.getString("under_url",null)
-        ?: runCatching {underwaterUrl(savedUrl)}.getOrDefault("ws://192.168.1.188:8766")
+    val savedUnderUrl get()=preferences.getString(profileKey("under_url"),null)
+        ?: runCatching {underwaterUrl(savedUrl)}.getOrDefault(mutable.value.robot.underwaterUrl)
+    val cameraHostUrl get()=if(wanted && !mutable.value.demo) url else savedUrl
     private val incoming=GatewayInbox(viewModelScope,SystemClock::elapsedRealtime,
         deliver={value -> if(value.epoch==generation) receive(value.packet,value.grid,value.receivedAt)},
         report={epoch,message,fatal -> viewModelScope.launch {
@@ -84,13 +88,14 @@ class OperatorViewModel(application: Application):AndroidViewModel(application) 
         log(when(reason) {
             "gui_input_expired" -> "界面操作意图超过 250 ms 未刷新，已清除手动输出；请重新按键或开启辅助输出"
             "telemetry_expired" -> "遥测超过 800 ms，已清除手动输出；恢复后请重新操作"
+            "h7_feedback_expired" -> "H7 控制反馈过期，已清除手动输出；恢复后请重新操作"
             else -> "手动发送失败，已清除旧操作；请核对连接后重新操作"
         },reason=reason)
     }
     private fun refreshManualIntent() {
         val s=mutable.value
         if(!s.canDrive) {manualSender.clear("control_gate_changed",sendStop=false);return}
-        if(!manualSender.update(generation,s.manual,s.receivedAt)) {
+        if(!manualSender.update(generation,s.manual,s.receivedAt,s.h7ManualConnectionId,s.h7FeedbackDeadline)) {
             if(manualSender.expired) senderStopped(generation,manualSender.stopReason)
             else stopManual("send_not_ready")
         }
@@ -137,6 +142,16 @@ class OperatorViewModel(application: Application):AndroidViewModel(application) 
         mutable.value=s.copy(message=message,logs=diagnostics.snapshot())
     }
     fun notice(message:String)=log(message)
+    fun selectRobot(value:RobotProfile) {
+        val s=mutable.value
+        if(value==s.robot) return
+        disconnect()
+        underController.disconnect()
+        underController.pairedTask(false)
+        preferences.edit {putString("robot",value.name)}
+        mutable.value=OperatorState(robot=value,page=Page.SETTINGS,foreground=s.foreground,logs=diagnostics.snapshot())
+        url=savedUrl
+    }
     fun connect(address:String, demo:Boolean=false) {
         stopManual("switch_connection"); connection?.close(); retry?.cancel(); generation++
         manualSender.reset(generation)
@@ -147,10 +162,11 @@ class OperatorViewModel(application: Application):AndroidViewModel(application) 
                 wanted=false; mutable.value=StateReducer.disconnected(mutable.value,"地址无效")
                 log("地址必须以 ws:// 或 wss:// 开头"); return
             }
-            preferences.edit().putString("url",url).apply()
+            preferences.edit {putString(profileKey("url"),url)}
         }
         // Explicitly choosing a new target starts a separate UI session.
-        mutable.value=OperatorState(demo=demo,page=Page.TASK,foreground=mutable.value.foreground,connection="连接中…",logs=diagnostics.snapshot(),exportingLogs=mutable.value.exportingLogs)
+        mutable.value=OperatorState(demo=demo,page=Page.TASK,robot=mutable.value.robot,foreground=mutable.value.foreground,
+            connection="连接中…",logs=diagnostics.snapshot(),exportingLogs=mutable.value.exportingLogs)
         updateUnderVisibility()
         open()
         if(demo) connectUnderwater("",demo=true)
@@ -161,15 +177,16 @@ class OperatorViewModel(application: Application):AndroidViewModel(application) 
         if(!demo) {
             val valid=runCatching {underwaterUrl(address.trim())}.isSuccess
             if(!valid) {notice("水下地址必须是有效的 ws:// 或 wss:// 地址");return}
-            preferences.edit {putString("under_url",address.trim())}
+            preferences.edit {putString(profileKey("under_url"),address.trim())}
         }
-        underController.connect(address.trim(),demo)
+        underController.connect(address.trim(),demo,mutable.value.robot)
         underController.foreground(mutable.value.foreground)
         updateUnderVisibility()
     }
     fun disconnectUnderwater()=underController.disconnect()
     fun underDirection(value:String)=underController.direction(value)
     fun underSpeed(value:Int)=underController.speed(value)
+    fun underModel(value:UnderwaterModel)=underController.selectModel(value)
     fun stopUnderwater(reason:String="operator")=underController.stop(reason)
     private fun open() {
         if(!wanted || !mutable.value.foreground) return
@@ -188,8 +205,11 @@ class OperatorViewModel(application: Application):AndroidViewModel(application) 
             }
         }}
         try {
-            connection=if(mutable.value.demo) DemoGateway(viewModelScope,packetCallback,statusCallback)
-                       else RealGateway(url,packetCallback,statusCallback)
+            connection=when {
+                !mutable.value.demo -> RealGateway(url,packetCallback,statusCallback)
+                mutable.value.robot==RobotProfile.B -> H7DemoGateway(viewModelScope,packetCallback,statusCallback)
+                else -> DemoGateway(viewModelScope,packetCallback,statusCallback)
+            }
             manualSender.bind(epoch,connection)
             connection?.connect()
         } catch(e:Exception) { lost(e.message ?: "连接失败") }
@@ -212,7 +232,7 @@ class OperatorViewModel(application: Application):AndroidViewModel(application) 
     fun foreground(value:Boolean) {
         if(!value) stopManual("app_not_foreground")
         underController.foreground(value)
-        mutable.value=mutable.value.copy(foreground=value,picking=false,candidate=null,deleteTarget=null,cleaningSpeedDraft=null)
+        mutable.value=mutable.value.copy(foreground=value,picking=false,candidate=null,deleteTarget=null,cleaningSpeedDraft=null,laneSpacingDraft=null)
         // Keep an existing link for state observation. No background motion sender.
         if(value && wanted && !mutable.value.connected) { retry?.cancel(); open() }
     }
@@ -220,13 +240,13 @@ class OperatorViewModel(application: Application):AndroidViewModel(application) 
     fun page(value:Page) {
         stopManual("page_changed")
         underController.stop("page_changed")
-        mutable.value=mutable.value.copy(page=value,picking=false,candidate=null,deleteTarget=null,cleaningSpeedDraft=null)
+        mutable.value=mutable.value.copy(page=value,picking=false,candidate=null,deleteTarget=null,cleaningSpeedDraft=null,laneSpacingDraft=null)
         updateUnderVisibility()
         if(value==Page.MAPS && mutable.value.canMapping("list")) mapping("list")
     }
     fun taskKind(value:String) {
         val s=mutable.value
-        if(s.canSelectTask && value in setOf("rectangle","l")) mutable.value=s.copy(taskKind=value,candidate=null,cleaningSpeedDraft=null)
+        if(s.canSelectTask && s.supportsTaskKind(value)) mutable.value=s.copy(taskKind=value,candidate=null,cleaningSpeedDraft=null,laneSpacingDraft=null)
     }
     private fun updateManual(change:(ManualIntent)->ManualIntent) {
         // Examine/clear the OLD lease before reading an event's base state. A speed
@@ -270,7 +290,7 @@ class OperatorViewModel(application: Application):AndroidViewModel(application) 
         val s=mutable.value
         // send() may synchronously report a failure and reduce disconnected state.
         // Clear intent first so that callback cannot be overwritten by this snapshot.
-        mutable.value=s.copy(driving=false,manual=s.manual.cleared(),cleaningSpeedDraft=null)
+        mutable.value=s.copy(driving=false,manual=s.manual.cleared(),cleaningSpeedDraft=null,laneSpacingDraft=null)
         manualSender.clear(reason,sendStop=false)
         // An observing client must not seize the gateway with an unsolicited STOP.
         if(s.driving || s.manual.active) {
@@ -286,7 +306,7 @@ class OperatorViewModel(application: Application):AndroidViewModel(application) 
     }
     fun stopSurfaceExplicit() {
         val s=mutable.value
-        mutable.value=s.copy(driving=false,manual=s.manual.cleared(),cleaningSpeedDraft=null)
+        mutable.value=s.copy(driving=false,manual=s.manual.cleared(),cleaningSpeedDraft=null,laneSpacingDraft=null)
         manualSender.clear("operator",sendStop=false)
         val sent=s.operator && connection?.send(packet("op" to "manual_stop","reason" to "operator"))==true
         log(if(sent) "已请求停止水面手动输出；自动任务需使用暂停或取消"
@@ -307,10 +327,28 @@ class OperatorViewModel(application: Application):AndroidViewModel(application) 
         mutable.value=mutable.value.copy(picking=false,candidate=null)
     }
     fun task(action:String) {
+        val current=StateReducer.tick(mutable.value,SystemClock.elapsedRealtime())
+        if(current.h7Navigation) {
+            val command=current.h7TaskCommand(action) ?: return
+            if(action=="start_paired") {
+                if(underwater.value.direction!="STOP") return
+                underController.pairedTask(true)
+            }
+            submit(command)
+            if(action=="start_paired" && mutable.value.pending.values.none {it.action=="start_paired"})
+                underController.pairedTask(false)
+            return
+        }
         val s=StateReducer.tick(mutable.value,SystemClock.elapsedRealtime())
         if(!s.canTaskAction(action)) return
         val fields=packet("op" to "task","action" to action,"task_type" to s.taskKind)
         submit(if(action=="resume") JsonObject(fields+packet("run_id" to s.task.str("run_id"))) else fields)
+    }
+    fun resetH7Devices(expectedSession:String) {
+        val s=StateReducer.tick(mutable.value,SystemClock.elapsedRealtime())
+        if(expectedSession.isEmpty() || expectedSession!=s.stream.gatewaySession || !s.canResetH7Devices) return
+        underController.stop("device_reset")
+        submit(packet("op" to "device_reset","confirm" to true))
     }
     fun setForwardBoost(enabled:Boolean) {
         val s=StateReducer.tick(mutable.value,SystemClock.elapsedRealtime())
@@ -331,6 +369,16 @@ class OperatorViewModel(application: Application):AndroidViewModel(application) 
         mutable.value=s.copy(cleaningSpeedDraft=null)
         if(s.canSetCleaningSpeed && value in 0..100 && s.cleaningSpeed!=value)
             submit(packet("op" to "task","action" to "set_cleaning_speed","task_type" to s.taskKind,"value" to value))
+    }
+    fun editLaneSpacing(value:String) {
+        val s=StateReducer.tick(mutable.value,SystemClock.elapsedRealtime())
+        if(s.canEditLaneSpacing && value.length<=12) mutable.value=s.copy(laneSpacingDraft=value)
+    }
+    fun applyLaneSpacing() {
+        val s=StateReducer.tick(mutable.value,SystemClock.elapsedRealtime())
+        if(!s.canEditLaneSpacing) return
+        val spacing=s.requestedLaneSpacing ?: return
+        submit(packet("op" to "task","action" to "set_lane_spacing","task_type" to AREA_PATROL,"spacing_m" to spacing))
     }
     fun selectMap(name:String,snapshotId:String="") {
         if(mutable.value.pending.isEmpty())
@@ -359,7 +407,7 @@ class OperatorViewModel(application: Application):AndroidViewModel(application) 
         if(!s.canMapping(action) || (action=="discard" && !confirmed)) return
         val fields=mutableMapOf<String,JsonElement>("op" to JsonPrimitive("mapping"),"action" to JsonPrimitive(action))
         if(action in setOf("save","save_end")) {
-            val n=name.trim()
+            val n=if(s.h7Navigation) "" else name.trim()
             if(n.codePointCount(0,n.length)>80 || n.any { !it.isLetterOrDigit() && it!='_' && it!='-' }) { log("地图名限 80 字符：中文、字母、数字、下划线、短横线"); return }
             fields["name"]=JsonPrimitive(n)
         }
@@ -373,7 +421,7 @@ class OperatorViewModel(application: Application):AndroidViewModel(application) 
         val command=JsonObject(base+mapOf("request_id" to JsonPrimitive(id)))
         if(base.str("op")=="mapping" && base.str("action")=="preview") previewRequestId=id
         val pending=Pending(id,command,SystemClock.elapsedRealtime(),s.task.str("run_id"),s.localization.long("initial_pose_stamp_ns"),s.task.resumeSequence ?: -1,
-            speedMap=s.task.str("map_id"),speedRuntimeSession=s.runtime.str("session_id"),speedGatewaySession=s.stream.gatewaySession)
+            settingMap=s.task.str("map_id"),settingRuntimeSession=s.runtime.str("session_id"),settingGatewaySession=s.stream.gatewaySession)
         mutable.value=s.copy(pending=s.pending+(id to pending))
         if(connection?.send(command)!=true) {
             mutable.value=mutable.value.copy(pending=mutable.value.pending-id)
@@ -400,7 +448,12 @@ class OperatorViewModel(application: Application):AndroidViewModel(application) 
         val s=mutable.value
         when(p.str("type")) {
             "hello" -> {
-                if(p.str("protocol")!="f1-operator-v1") { wanted=false; connection?.close(); lost("网关协议不兼容"); return }
+                val h7=JsonPrimitive("h7_rs485") in p.arr("capabilities")
+                val expectedH7=s.robot==RobotProfile.B
+                val compatible=p.str("protocol")=="f1-operator-v1" || h7 && "protocol" !in p
+                if(!compatible || h7!=expectedH7) {
+                    wanted=false; connection?.close(); lost("网关协议或机器人型号不匹配"); return
+                }
                 val n=StateReducer.hello(s,p)
                 if(n===s) return
                 manualSender.clear("gateway_hello",sendStop=false)
@@ -431,6 +484,8 @@ class OperatorViewModel(application: Application):AndroidViewModel(application) 
                 val n=StateReducer.telemetry(s,p,SystemClock.elapsedRealtime(),receivedAt)
                 if(n===s) return
                 mutable.value=n
+                if(n.h7Navigation && n.fresh) underController.pairedTask(n.h7PairedActive ||
+                    n.pending.values.any {it.command.str("task_type")==H7_BOW && it.action=="start_paired"})
                 if(s.runtime.str("session_id")!=n.runtime.str("session_id")) previewRequestId=null
                 // last_operation can resolve a request whose final reply was lost on reconnect.
                 s.pending.values.filter {it.id !in n.pending && it.command.str("op")=="mapping"}.forEach {request ->
@@ -464,10 +519,10 @@ class OperatorViewModel(application: Application):AndroidViewModel(application) 
                 val id=p.str("request_id")
                 val request=s.pending[id]
                 if(!p.flag("pending")) {
-                    if(request?.action=="set_cleaning_speed" && request.command.str("op")=="task" && p.flag("success")) {
+                    if(request!=null && request.action in setOf("set_cleaning_speed","set_lane_spacing") && request.command.str("op")=="task" && p.flag("success")) {
                         // Retain the lock until both the final reply and same-map, post-request readback exist.
                         mutable.value=StateReducer.tick(s,SystemClock.elapsedRealtime()).copy(
-                            pending=s.pending+(id to request.copy(speedReplyReceived=true))).resolveCleaningSpeedPending()
+                            pending=s.pending+(id to request.copy(settingReplyReceived=true))).resolveTaskSettingPending()
                     } else {
                         // A successful service reply must not leave pre-operation readiness usable.
                         mutable.value=s.copy(pending=s.pending-id,receivedAt=if(p.flag("success") && request!=null && !request.readOnly) -1 else s.receivedAt)
@@ -477,6 +532,8 @@ class OperatorViewModel(application: Application):AndroidViewModel(application) 
                     details=packet("op" to p["op"],"action" to p["action"],"request_id" to p["request_id"],"success" to p["success"],"pending" to p["pending"]))
                 // A delete failure can still have moved files; refresh without retrying it.
                 if(!p.flag("pending") && request?.command?.str("op")=="mapping" && request.action=="delete") refreshCatalog=true
+                if(!p.flag("pending") && !p.flag("success") && request?.command?.str("task_type")==H7_BOW && request.action=="start_paired")
+                    underController.pairedTask(s.h7PairedActive)
                 if(p.flag("pending") || !p.flag("success")) return
                 if("maps" in p) {
                     val entries=p.arr("maps").mapNotNull { it as? JsonObject }

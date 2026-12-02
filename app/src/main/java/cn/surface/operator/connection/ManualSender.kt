@@ -28,8 +28,10 @@ class ManualSender(
     private var isExpired=false
     private var reason=""
     private var intent:ManualIntent?=null
+    private var connectionId:String?=null
     private var updatedAt=-1L
     private var telemetryAt=-1L
+    private var feedbackDeadline=Double.POSITIVE_INFINITY
     private var nextAt=0L
     private var neutralPending=false
     private var neutralReadyAt=0L
@@ -86,7 +88,8 @@ class ManualSender(
         notifyStopped(stopped)
     }
 
-    fun update(epoch:Int,value:ManualIntent,telemetryReceivedAt:Long):Boolean {
+    fun update(epoch:Int,value:ManualIntent,telemetryReceivedAt:Long,connectionId:String?=null,
+        firmwareDeadline:Double=Double.POSITIVE_INFINITY):Boolean {
         var stopped:Stopped?=null
         val accepted=synchronized(lock) {
             if(closed || epoch!=currentEpoch || !activated || !isArmed || isExpired || connection==null)
@@ -102,8 +105,13 @@ class ManualSender(
                 stopped=stopLocked("telemetry_expired",true)
                 return@synchronized false
             }
+            if(firmwareDeadline.isNaN() || now>=firmwareDeadline) {
+                stopped=stopLocked("h7_feedback_expired",true)
+                return@synchronized false
+            }
             if(value!=intent) {revision++;nextAt=maxOf(now,neutralReadyAt)}
-            intent=value;updatedAt=now;telemetryAt=telemetryReceivedAt
+            intent=value;this.connectionId=connectionId;updatedAt=now;telemetryAt=telemetryReceivedAt
+            feedbackDeadline=firmwareDeadline
             lock.notifyAll()
             true
         }
@@ -124,7 +132,8 @@ class ManualSender(
 
     private fun cancelLocked() {
         revision++
-        isArmed=false;intent=null;updatedAt=-1;telemetryAt=-1
+        isArmed=false;intent=null;connectionId=null;updatedAt=-1;telemetryAt=-1
+        feedbackDeadline=Double.POSITIVE_INFINITY
         nextAt=0;lastSentActive=false;neutralPending=false;neutralReadyAt=0
     }
 
@@ -132,6 +141,7 @@ class ManualSender(
         if(intent==null) return null
         if(now<updatedAt || now-updatedAt>=INTENT_TTL_MS) return "gui_input_expired"
         if(telemetryAt<0 || now<telemetryAt || now-telemetryAt>=TELEMETRY_TTL_MS) return "telemetry_expired"
+        if(now>=feedbackDeadline) return "h7_feedback_expired"
         return null
     }
 
@@ -159,7 +169,7 @@ class ManualSender(
         // the transport's backlog guard, and observation alone must not seize control.
         val sendingNeutral=neutralPending
         val outgoing=if(sendingNeutral) value.cleared() else value
-        val sent=runCatching {target.send(outgoing.encode(++sequence))}.getOrDefault(false)
+        val sent=runCatching {target.send(outgoing.encode(++sequence,connectionId))}.getOrDefault(false)
         // A connection callback may synchronously clear/bind. Do not alter its new state.
         if(revision!=sentRevision || connection!==target) return null
         if(!sent) return stopLocked("send_not_ready",true)
@@ -188,7 +198,8 @@ class ManualSender(
                 if(!isArmed || value==null) lock.wait()
                 else {
                     val now=clock()
-                    val expiresAt=minOf(updatedAt+INTENT_TTL_MS,telemetryAt+TELEMETRY_TTL_MS)
+                    val expiresAt=minOf(updatedAt+INTENT_TTL_MS,telemetryAt+TELEMETRY_TTL_MS,
+                        kotlin.math.ceil(feedbackDeadline).toLong())
                     val due=if(neutralPending || value.active || lastSentActive) minOf(nextAt,expiresAt) else expiresAt
                     val delay=due-now
                     if(delay>0) lock.wait(delay)

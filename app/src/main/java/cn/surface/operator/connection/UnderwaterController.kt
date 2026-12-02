@@ -22,6 +22,9 @@ class UnderwaterController(
     private var wanted=false
     private var closed=false
     private var address=""
+    private var helloDevice=UNDERWATER_DEVICE
+    private var alternateDevice:String?=null
+    private var modernDemo=false
     private var connection:GatewayConnection?=null
     private var retry:Job?=null
     private var handshakeTimeout:Job?=null
@@ -60,13 +63,21 @@ class UnderwaterController(
     private fun record(message:String,reason:String=message,details:JsonObject=EMPTY) {
         log(message,packet("device" to "underwater","address" to address,"reason" to reason,"state" to details))
     }
-    fun connect(address:String,demo:Boolean=false) {
+    fun connect(address:String,demo:Boolean=false,robot:RobotProfile?=null) {
         if(closed) return
         stop("switch_connection");wanted=false;retry?.cancel();handshakeTimeout?.cancel();connection?.close()
         connection=null;epoch++;sender.bind(epoch,null);clearInbox()
         this.address=address.trim()
+        helloDevice=if(robot==RobotProfile.A) UNDERWATER_V4_DEVICE else UNDERWATER_DEVICE
+        alternateDevice=when(robot) {
+            RobotProfile.A -> UNDERWATER_DEVICE
+            RobotProfile.B -> UNDERWATER_V4_DEVICE
+            null -> null
+        }
+        modernDemo=robot==RobotProfile.B
         val old=mutable.value
-        mutable.value=UnderwaterState(demo=demo,foreground=old.foreground,visible=old.visible,connection="水下连接中…")
+        mutable.value=UnderwaterState(demo=demo,foreground=old.foreground,visible=old.visible,
+            pairedTask=old.pairedTask,connection="水下连接中…")
         if(!demo && runCatching {underwaterUrl(this.address)}.isFailure) {
             mutable.value=UnderwaterReducer.disconnected(mutable.value,"水下地址无效")
             record("水下地址必须是有效的 ws:// 或 wss:// 地址");return
@@ -90,7 +101,8 @@ class UnderwaterController(
             }
         }}
         try {
-            connection=if(mutable.value.demo) UnderwaterDemoGateway(scope,receive,status) else UnderwaterGateway(address,receive,status)
+            connection=if(mutable.value.demo) UnderwaterDemoGateway(scope,receive,status,modernDemo)
+            else UnderwaterGateway(address,receive,status,helloDevice=helloDevice)
             sender.bind(current,connection)
             connection?.connect()
             handshakeTimeout=scope.launch {
@@ -114,7 +126,7 @@ class UnderwaterController(
                 if(hellos.size>=4) overflow=true else hellos.addLast(item)
             } else {
                 val applied=mutable.value
-                if(applied.connected && p.underText("session_id")!=applied.sessionId) return
+                if(applied.connected && (p.underText("session_id")!=applied.sessionId || p.str("device")!=applied.device)) return
                 val candidate=UnderwaterReducer.telemetry(applied,p,receivedAt,receivedAt)
                 // Coalescing cannot erase a brief loss of permission/identity. The
                 // UI must clear the hold even when a newer READY frame follows it.
@@ -137,7 +149,11 @@ class UnderwaterController(
             // One hello per socket; a replacement session must establish a new socket.
             if(before.connected) {lost("水下服务重复握手");return}
             val next=UnderwaterReducer.hello(before,p,clock())
-            if(next==null || !sender.activate(epoch)) {lost("水下能力或 H7 V6 协议不匹配");return}
+            val matches=next!=null && (before.demo || next.device==helloDevice ||
+                helloDevice==UNDERWATER_DEVICE && next.device==UNDERWATER_FLEET_DEVICE)
+            if(next==null || !matches) {lost("水下能力或 H7 协议不匹配");return}
+            (connection as? UnderwaterGateway)?.acceptDevice(next.device)
+            if(!sender.activate(epoch)) {lost("水下写入会话未就绪");return}
             mutable.value=next;handshakeTimeout?.cancel();loggedIdentity=null
             record("水下服务握手完成")
             return
@@ -188,6 +204,18 @@ class UnderwaterController(
         mutable.value=UnderwaterReducer.tick(mutable.value,clock()).copy(speed=value)
         if(value==0) release() else refresh()
     }
+    fun selectModel(value:UnderwaterModel) {
+        val s=mutable.value
+        if(!s.connected || s.device==UNDERWATER_DEVICE || s.selectedModel==value || s.pairedTask) return
+        revoke("under_model_changed")
+        mutable.value=mutable.value.copy(selectedModel=value)
+        (connection as? UnderwaterDemoGateway)?.selectModel(value)
+    }
+    fun pairedTask(value:Boolean) {
+        if(value==mutable.value.pairedTask) return
+        if(value) revoke("paired_task")
+        mutable.value=mutable.value.copy(pairedTask=value)
+    }
     private fun release() {
         applyExpiry()
         val s=UnderwaterReducer.tick(mutable.value,clock())
@@ -231,11 +259,17 @@ class UnderwaterController(
         mutable.value=mutable.value.copy(visible=value)
     }
     private fun lost(reason:String) {
+        val handshakeFailed=!mutable.value.connected
         connection?.close();connection=null;handshakeTimeout?.cancel()
         epoch++;sender.bind(epoch,null);clearInbox()
         mutable.value=UnderwaterReducer.disconnected(mutable.value,reason)
         record("$reason；旧指令不会重发")
         retry?.cancel()
+        val alternate=alternateDevice
+        if(handshakeFailed && alternate!=null && !mutable.value.demo) {
+            alternateDevice=helloDevice
+            helloDevice=alternate
+        }
         if(wanted && mutable.value.foreground && !closed) retry=scope.launch {delay(1500);open()}
     }
     fun disconnect() {

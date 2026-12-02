@@ -60,18 +60,18 @@ class CleaningSpeedTest {
     @Test fun confirmationRequiresReplyPostRequestFreshReadbackAndSameMapSessions() {
         val state=cleaningState(value=75)
         val request=Pending("speed",packet("op" to "task","action" to "set_cleaning_speed","task_type" to "rectangle","value" to 75),
-            sentAt=100,speedMap="map-a",speedRuntimeSession="runtime-a",speedGatewaySession="gateway-a")
-        fun waiting(reply:Boolean)=state.copy(pending=mapOf(request.id to request.copy(speedReplyReceived=reply)))
+            sentAt=100,settingMap="map-a",settingRuntimeSession="runtime-a",settingGatewaySession="gateway-a")
+        fun waiting(reply:Boolean)=state.copy(pending=mapOf(request.id to request.copy(settingReplyReceived=reply)))
         assertEquals(1,StateReducer.telemetry(waiting(false),state.telemetry,200).pending.size)
-        assertEquals(1,waiting(true).resolveCleaningSpeedPending().pending.size) // Pre-request/equal-time status is not a readback.
+        assertEquals(1,waiting(true).resolveTaskSettingPending().pending.size) // Pre-request/equal-time status is not a readback.
         assertTrue(StateReducer.telemetry(waiting(true),state.telemetry,200).pending.isEmpty())
         val current=waiting(true).copy(receivedAt=200,now=200)
-        assertTrue(current.resolveCleaningSpeedPending().pending.isEmpty()) // Readback may precede final reply.
+        assertTrue(current.resolveTaskSettingPending().pending.isEmpty()) // Readback may precede final reply.
         val wrongStates=listOf(current.copy(now=1000),current.copy(mapSession="runtime-b"),current.copy(stream=current.stream.copy(gatewaySession="gateway-b")),
             current.copy(telemetry=JsonObject(current.telemetry+packet("runtime" to packet("session_id" to "runtime-b")))),
             current.copy(telemetry=JsonObject(current.telemetry+packet("localization" to packet("map_id" to "map-b")))),
             current.copy(telemetry=JsonObject(current.telemetry+packet("tasks" to packet("rectangle" to JsonObject(current.task+packet("forward_boost_percent" to 37)))))))
-        for(s in wrongStates) assertEquals(1,s.resolveCleaningSpeedPending().pending.size)
+        for(s in wrongStates) assertEquals(1,s.resolveTaskSettingPending().pending.size)
         assertEquals(1,StateReducer.disconnected(current,"lost").pending.size)
         assertTrue(current.copy(now=6000).cleaningSpeedStatus.contains("结果待确认"))
     }

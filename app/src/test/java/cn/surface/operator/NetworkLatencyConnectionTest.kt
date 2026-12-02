@@ -134,6 +134,7 @@ class NetworkLatencyConnectionTest {
             val started=CountDownLatch(1);val finish=CountDownLatch(1)
             try {
                 client.connect();until("hello") {peer.messages.isNotEmpty()}
+                (client as? UnderwaterGateway)?.acceptDevice(UNDERWATER_DEVICE)
                 val writer=peer.slowMessage(started,finish)
                 assertTrue(started.await(1,TimeUnit.SECONDS))
                 val input=if(under) UnderwaterIntent("FORWARD",25,1).encode(1) else ManualIntent("FORWARD").encode(1)

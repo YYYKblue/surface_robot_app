@@ -42,9 +42,11 @@ fun JsonArray.polylines(): List<List<Point>> {
     if (line.isNotEmpty()) result.add(line)
     return result
 }
+fun JsonArray.segments() = flatMap { (it as? JsonArray)?.polylines().orEmpty() }
+
 data class Pose(val x: Double, val y: Double, val yaw: Double, val revision: Long)
 class GridMap(val width: Int, val height: Int, val resolution: Double, val origin: Point,
-              val yaw: Double, val revision: Long, val frame: String, val cells: ByteArray) {
+              val yaw: Double, val revision: Long, val frame: String, val cells: ByteArray, val savedSurvey: List<List<Point>> = emptyList()) {
     @Volatile private var image: Bitmap? = null
 
     /** Called by the map worker before publication. No per-cell drawing on the UI thread. */
@@ -85,7 +87,7 @@ class GridMap(val width: Int, val height: Int, val resolution: Double, val origi
                 }
                 else -> throw IllegalArgumentException("不支持的地图编码：${raw.str("encoding")}")
             }
-            return GridMap(w.toInt(),h.toInt(),r,Point(o.num("x"),o.num("y")),o.num("yaw"),raw.long("revision"),raw.str("frame_id"),cells)
+            return GridMap(w.toInt(),h.toInt(),r,Point(o.num("x"),o.num("y")),o.num("yaw"),raw.long("revision"),raw.str("frame_id"),cells, raw.arr("survey").segments())
         }
 
         private fun decodeIndexed(encoded:String,size:Int):ByteArray {
@@ -116,13 +118,24 @@ class GridMap(val width: Int, val height: Int, val resolution: Double, val origi
         }
     }
 }
-/** One invertible transform for map pixels, world overlays and pose selection. */
+data class MapBounds(val left:Double,val bottom:Double,val right:Double,val top:Double)
+fun GridMap.displayBounds(lines:List<List<Point>> = emptyList()):MapBounds {
+    var left=0.0; var bottom=0.0; var right=width*resolution; var top=height*resolution
+    val c=cos(yaw); val s=sin(yaw)
+    for(line in lines) for(point in line) {
+        val dx=point.x-origin.x; val dy=point.y-origin.y
+        val x=c*dx+s*dy; val y=-s*dx+c*dy
+        left=min(left,x); right=max(right,x); bottom=min(bottom,y); top=max(top,y)
+    }
+    return MapBounds(left,bottom,right,top)
+}
+/** The viewport includes the survey. Pose selection is bounded by the actual grid. */
 class MapTransform(val map: GridMap, width: Double, height: Double,
-                   zoom: Double = 1.0, pan: Point = Point(0.0,0.0)) {
-    val scale = min((width-48).coerceAtLeast(1.0)/(map.width*map.resolution),
-                    (height-48).coerceAtLeast(1.0)/(map.height*map.resolution))*zoom
-    val left = width/2-map.width*map.resolution*scale/2+pan.x
-    val bottom = height/2+map.height*map.resolution*scale/2+pan.y
+                   zoom: Double = 1.0, pan: Point = Point(0.0,0.0), bounds: MapBounds = map.displayBounds()) {
+    val scale = min((width-48).coerceAtLeast(1.0)/(bounds.right-bounds.left),
+                    (height-48).coerceAtLeast(1.0)/(bounds.top-bounds.bottom))*zoom
+    val left = width/2-(bounds.left+bounds.right)*scale/2+pan.x
+    val bottom = height/2+(bounds.bottom+bounds.top)*scale/2+pan.y
     fun worldToScreen(p: Point): Point {
         val dx=p.x-map.origin.x; val dy=p.y-map.origin.y
         return Point(left+(cos(map.yaw)*dx+sin(map.yaw)*dy)*scale,
@@ -139,13 +152,14 @@ data class ManualIntent(val direction: String="STOP", val speed: Int=25, val mod
                         val thrust: Boolean=false, val thrustPercent: Int=25) {
     val active get() = (direction != "STOP" && speed>0) || (brush && brushPercent!=0) || (thrust && thrustPercent!=0)
     fun cleared() = copy(direction="STOP",brush=false,thrust=false)
-    fun encode(seq: Long): JsonObject {
+    fun encode(seq: Long, connectionId:String?=null): JsonObject {
         require(direction in setOf("STOP","FORWARD","REVERSE","LEFT","RIGHT"))
         require(speed in 0..100 && mode in setOf("FRONT","BOTH","BACK"))
         require(brushPercent in -100..100 && thrustPercent in -100..100 && seq >= 0)
-        return packet("op" to "manual_input", "seq" to seq, "direction" to if(speed==0) "STOP" else direction,
+        val body=packet("op" to "manual_input", "seq" to seq, "direction" to if(speed==0) "STOP" else direction,
             "speed_percent" to speed,"mode" to mode,"brush_enabled" to brush,
             "brush_percent" to if(brush) brushPercent else 0,"thrust_enabled" to thrust,
             "thrust_percent" to if(thrust) thrustPercent else 0)
+        return if(connectionId==null) body else JsonObject(body+("connection_id" to JsonPrimitive(connectionId)))
     }
 }

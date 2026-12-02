@@ -10,6 +10,9 @@ data class StreamState(
     val sequence:Long?=null,
     val lastTelemetryReceivedAt:Long=-1,
     val tracks:Map<String,JsonObject> = emptyMap(),
+    val trackRuntime:String="",
+    val surveys:Map<String,List<List<Point>>> = emptyMap(),
+    val h7Layers:Map<String,H7TrackLayer> = emptyMap(),
     val retiredRuntimeSessions:List<String> = emptyList(),
     val runtimeChangedAt:Long=-1,
     val mapReceivedAt:Long=-1,
@@ -74,11 +77,22 @@ internal object StreamReducer {
 
     fun tracks(original:OperatorState,p:JsonObject):OperatorState {
         val s=acceptSession(original,p.str("session_id")) ?: return original
-        val tracks=s.stream.tracks.toMutableMap()
+        val session=p.str("runtime_session_id")
+        if(session.isNotEmpty() && session in s.stream.retiredRuntimeSessions) return s
+        val tracks=if(session==s.stream.trackRuntime) s.stream.tracks.toMutableMap() else mutableMapOf()
         p.obj("tasks").forEach {(kind,entry) ->
-            if(kind in setOf("rectangle","l") && entry is JsonObject) tracks[kind]=entry
+            if(kind in taskNames && entry is JsonObject) tracks[kind]=entry
         }
-        val next=s.copy(stream=s.stream.copy(tracks=tracks))
+        val runtime=s.runtime.str("session_id")
+        val h7Packet=s.h7Navigation && "h7_plans" in p
+        val surveys=if(session.isNotEmpty() && "survey" in p && !h7Packet)
+            s.stream.surveys.filterKeys {it==runtime} + (session to p.arr("survey").segments())
+        else s.stream.surveys
+        val h7Layers=if(h7Packet && session.isNotEmpty())
+            s.stream.h7Layers.filterKeys {it==runtime}+(session to H7TrackLayer(p.str("map_name"),
+                p.obj("h7_plans").obj("bow"),p.str("h7_track_kind"),p.str("h7_track_run"),p.arr("survey").segments()))
+        else s.stream.h7Layers
+        val next=s.copy(stream=s.stream.copy(tracks=tracks,trackRuntime=session,surveys=surveys,h7Layers=h7Layers))
         return next.copy(telemetry=attachTracks(next,next.telemetry))
     }
 
@@ -100,10 +114,19 @@ internal object StreamReducer {
         val tasks=JsonObject(p.obj("tasks").mapValues {(kind,entry) ->
             val task=entry as? JsonObject ?: return@mapValues entry
             val track=s.stream.tracks[kind]
-            val valid=track!=null && track.str("map_id").isNotEmpty() && track.str("map_id")==task.str("map_id") &&
+            val runtime=p.obj("runtime").str("session_id")
+            val sameRuntime=s.stream.trackRuntime.isEmpty() || s.stream.trackRuntime==runtime
+            val valid=sameRuntime && track!=null && track.str("map_id").isNotEmpty() && track.str("map_id")==task.str("map_id") &&
                 track.str("run_id")==task.str("run_id") && track.str("frame_id")== (s.map?.frame ?: "map")
-            JsonObject(task.filterKeys {it!="expected_track" && it!="actual_track"}+
-                if(valid) mapOf("actual_track" to track) else emptyMap())
+            val plan=track?.obj("patrol_plan")
+            val validPlan=kind==AREA_PATROL && sameRuntime && plan!=null && plan.str("frame_id")=="map" &&
+                plan.str("map_id").isNotEmpty() && plan.str("map_id")==task.str("map_id") &&
+                plan.str("plan_id").isNotEmpty() && plan.str("plan_id")==task.str("plan_id")
+            buildJsonObject {
+                task.forEach {(key,value) -> if(key!="expected_track" && key!="actual_track" && key!="patrol_plan") put(key,value)}
+                if(valid) put("actual_track",track)
+                if(validPlan) put("patrol_plan",plan)
+            }
         })
         return JsonObject(p.filterKeys {it!="scan"}+mapOf("tasks" to tasks))
     }

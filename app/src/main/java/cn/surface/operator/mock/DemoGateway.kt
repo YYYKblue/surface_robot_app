@@ -50,17 +50,22 @@ class DemoGateway(private val scope:CoroutineScope,private val receive:(String)-
     }
     // Synthetic UI playback, not a model of vessel dynamics or turn clearance.
     private val demoEdges=mapOf("l" to DemoGeometry.edges("l"),"rectangle" to DemoGeometry.edges("rectangle"))
-    private val runs=mapOf("rectangle" to Run(),"l" to Run())
+    private val runs=mapOf("rectangle" to Run(),"l" to Run(), AREA_PATROL to Run())
+    private val patrol=DemoPatrol()
+    private val survey=mutableListOf<Point>()
+    private val savedSurveys=mutableMapOf<String,JsonArray>()
+    private fun surveySegments()=JsonArray(if(survey.isEmpty()) emptyList() else listOf(points(survey)))
     private val terminal=setOf("IDLE","PAUSED","STOPPED","CANCELLED","COMPLETE")
     private fun emit(p:JsonObject)=receive(p.toString())
     @Synchronized override fun connect() {
         live=true; status(true,"模拟连接")
         emit(packet("type" to "hello","protocol" to "f1-operator-v1","client_id" to "demo",
             "session_id" to streamSession,"drive_output" to driveOutput,
-            "capabilities" to JsonArray(listOf("task_selection","initial_pose","start_conditions","task_stop","task_resume","task_tracks","mapping","map_catalog","map_delete","map_unload","diagnostic_history","forward_boost","cleaning_speed_v1",CONTINUOUS_DRIVE_CAPABILITY).map(::JsonPrimitive))))
+            "capabilities" to JsonArray(listOf("task_selection","initial_pose","start_conditions","task_stop","task_resume","task_tracks","mapping","map_catalog","map_delete","map_unload","diagnostic_history","forward_boost","cleaning_speed_v1","area_patrol_v1",CONTINUOUS_DRIVE_CAPABILITY).map(::JsonPrimitive))))
         record("gateway","input_timeout",packet("input_age_ms" to 310,"input_timeout_ms" to 250,"had_lease" to true,"example" to "模拟历史示例，非当前故障"))
         record("bridge","ACK progress timeout",packet("ctrl_age_sec" to .02,"ack_age_sec" to .35,"last_stop_reason" to "ACK progress timeout","example" to "模拟历史示例，非当前故障"))
         record("bridge","模拟桥已就绪",packet("state" to "READY","source" to "NANO","motion_authorized" to false))
+        patrol.plan(openMap=mapName.contains("开放"))
         emitMap()
         job=scope.launch { while(isActive) {
             // The manual sender is independent of Main. Publish one coherent
@@ -83,10 +88,11 @@ class DemoGateway(private val scope:CoroutineScope,private val receive:(String)-
             lastDiagnosticSent=diagnosticId
         }
     }
-    private fun emitTracks()=emit(packet("type" to "tracks","session_id" to streamSession,"tasks" to buildJsonObject {
+    private fun emitTracks()=emit(packet("type" to "tracks","session_id" to streamSession,"runtime_session_id" to "demo-$session","survey" to surveySegments(),"tasks" to buildJsonObject {
         if(mode=="localization") runs.forEach { (kind,r) -> put(kind,packet("frame_id" to "map","map_id" to "demo/$mapName","run_id" to r.id,
             "segments" to JsonArray((listOf(0)+r.breaks+r.points.size).distinct().zipWithNext().map {(a,b)->points(r.points.subList(a,b))}),
-            "point_count" to r.points.size,"truncated" to false)) }
+            "point_count" to r.points.size,"truncated" to false,"patrol_plan" to
+                if(kind==AREA_PATROL) packet("map_id" to "demo/$mapName","frame_id" to "map","plan_id" to patrol.id,"points" to points(patrol.path)) else null)) }
     }))
     private fun grid(name:String=mapName):JsonObject=packet("frame_id" to "map","revision" to revision,"width" to 160,"height" to 100,
         "resolution" to 0.05,"origin" to packet("x" to 0,"y" to 0,"yaw" to 0),
@@ -119,13 +125,14 @@ class DemoGateway(private val scope:CoroutineScope,private val receive:(String)-
         var extra=EMPTY; var success=true; var message="模拟操作完成"
         if(op=="task") {
             owner="demo"; manual=manual.cleared()
-            val run=runs.getValue(value.str("task_type"))
+            val kind=value.str("task_type")
+            val run=runs.getValue(kind)
             if(action in setOf("set_forward_boost","set_cleaning_speed")) {
                 val speed=if(action=="set_cleaning_speed")
                     (value["value"] as? JsonPrimitive)?.takeUnless {it.isString}?.intOrNull?.takeIf {it in 0..100}
                 else (value["enabled"] as? JsonPrimitive)?.takeUnless {it.isString}?.booleanOrNull?.let {if(it) 50 else 0}
                 val requestId=(value["request_id"] as? JsonPrimitive)?.takeIf {it.isString}?.content
-                val allowed=mode=="localization" && !boostPending && runs.values.all {it.phase in terminal && it.phase!="PAUSED"}
+                val allowed=kind!=AREA_PATROL && mode=="localization" && !boostPending && runs.values.all {it.phase in terminal && it.phase!="PAUSED"}
                 if(speed==null || requestId.isNullOrEmpty() || requestId.length>80 || !allowed) {
                     emit(packet("type" to "reply","op" to "task","action" to action,"request_id" to value.str("request_id"),
                         "success" to false,"message" to if(speed==null || requestId.isNullOrEmpty() || requestId.length>80)
@@ -148,12 +155,20 @@ class DemoGateway(private val scope:CoroutineScope,private val receive:(String)-
                 emit(telemetry());return true
             }
             when(action) {
+                "set_lane_spacing" -> {
+                    val distance=value.spacing("spacing_m")
+                    if(kind!=AREA_PATROL || mode!="localization" || boostPending || distance==null ||
+                        value.str("request_id").isBlank() || runs.values.any {it.phase !in terminal || it.phase=="PAUSED"}) {
+                        success=false; message="模拟：地图未就绪、间距无效或任务占用"
+                    } else if(distance!=patrol.spacing) patrol.plan(distance,mapName.contains("开放"))
+                }
                 "start" -> {
                     if(tick<readyAt || boostPending || runs.values.any { it.phase !in terminal || it.phase=="PAUSED" }) { success=false; message="定位未就绪、任务运行中或操作待确认" }
-                    else { run.phase="ACQUIRING"; run.id="demo-${tick}"; run.begin=tick; run.edge=0; run.cutoff=false; run.points.clear()
+                    else { if(kind==AREA_PATROL) patrol.start(Point(x,y))
+                        run.phase="ACQUIRING"; run.id="demo-${tick}"; run.begin=tick; run.edge=0; run.cutoff=false; run.points.clear()
                         run.pausedPhase="";run.resumeSequence=0;run.breaks.clear() }
                 }
-                "pause" -> if(run.phase !in terminal && run.phase!="ACQUIRING") {
+                "pause" -> if(run.phase !in terminal && run.phase !in setOf("PLANNING","ACQUIRING")) {
                     run.pausedPhase=run.phase;run.pausedAt=tick;run.phase="PAUSED";run.breaks.add(run.points.size)
                 } else {success=false;message="模拟：当前任务不能人工暂停"}
                 "resume" -> if(run.phase=="PAUSED" && run.pausedPhase.isNotEmpty() && value.str("run_id")==run.id && tick>=readyAt) {
@@ -167,11 +182,15 @@ class DemoGateway(private val scope:CoroutineScope,private val receive:(String)-
         } else if(op=="mapping") {
             when(action) {
                 "list" -> extra=packet("maps" to JsonArray(catalog),"maps_directory" to "/demo/maps")
-                "preview" -> extra=packet("preview" to grid(value.str("name")),"name" to value.str("name"))
+                "preview" -> {
+                    val name=value.str("name")
+                    extra=packet("preview" to JsonObject(grid(name)+packet("survey" to savedSurveys[name])),"name" to name)
+                }
                 "load","start","discard","unload" -> {
                     owner="demo"; session++; revision++; readyAt=Int.MAX_VALUE; poseAt=0
                     mode=when(action) { "load"->"localization"; "start"->"mapping"; else->"idle" }
                     if(action=="load") mapName=value.str("name")
+                    survey.clear(); patrol.plan(openMap=mapName.contains("开放"))
                     runs.values.forEach { it.phase="IDLE"; it.id=""; it.edge=0; it.cleaningSpeed=0; it.cutoff=false; it.points.clear()
                         it.pausedPhase="";it.resumeSequence=0;it.breaks.clear() }
                     emit(telemetry())
@@ -183,6 +202,7 @@ class DemoGateway(private val scope:CoroutineScope,private val receive:(String)-
                         runs.values.any {it.phase !in terminal || it.phase=="PAUSED"}) {
                         success=false;message="模拟：请先取消任务并卸载当前地图，删除需要确认"
                     } else {
+                        if(target.snapshotId.isEmpty()) savedSurveys.remove(target.name)
                         val removed=catalog.removeAll {it.mapSelection==target}
                         extra=packet("deleted" to packet("name" to target.name,"snapshot_id" to target.snapshotId,"already_absent" to !removed))
                         if(saved.str("name")==target.name) saved=EMPTY
@@ -195,9 +215,10 @@ class DemoGateway(private val scope:CoroutineScope,private val receive:(String)-
                     val name=if(action=="retry_export") base else if(catalog.any { it.str("name")==base }) "${base}_$tick" else base
                     catalog.removeAll { it.str("name")==name }
                     catalog.add(0,packet("name" to name,"valid" to true,"saved_at" to "刚刚 · 模拟"))
+                    if(action!="retry_export") savedSurveys[name]=surveySegments()
                     saved=packet("name" to name,"paths" to JsonArray(listOf("pbstream","pgm","yaml").map { JsonPrimitive("/demo/maps/$name.$it") }))
                     extra=packet("saved" to saved)
-                    if(action=="save_end") { mode="idle"; session++; emitMap() }
+                    if(action=="save_end") { mode="idle"; survey.clear(); session++; emitMap() }
                 }
             }
             lastOperation=packet("request_id" to value.str("request_id"),"success" to success,"message" to message)
@@ -211,6 +232,15 @@ class DemoGateway(private val scope:CoroutineScope,private val receive:(String)-
         runs.forEach { (kind,r) ->
             if(r.phase !in terminal) {
                 val elapsed=tick-r.begin
+                if(kind==AREA_PATROL) {
+                    r.phase=when {elapsed<10 -> "ACQUIRING"; elapsed<100 -> "PATROLLING"; else -> "COMPLETE"}
+                    if(elapsed>=10) {
+                        val (position,heading)=patrol.advance(((elapsed-10)/90.0).coerceIn(0.0,1.0))
+                        x=position.x; y=position.y; yaw=heading
+                        if(tick%2==0) r.points.add(Point(x,y))
+                    }
+                    return@forEach
+                }
                 r.phase=when { elapsed<10->"ACQUIRING"; elapsed<25->"ALIGN_START"; elapsed<40->"MOVE_START_SIDE"; elapsed<180->"FOLLOW"; else->"COMPLETE" }
                 if(elapsed>=40) {
                     val oldEdge=r.edge
@@ -252,6 +282,7 @@ class DemoGateway(private val scope:CoroutineScope,private val receive:(String)-
         val d=.025*manual.speed/25
         when(manual.direction) { "FORWARD"->x+=d*cos(yaw); "REVERSE"->x-=d*cos(yaw); "LEFT"->y+=d; "RIGHT"->y-=d }
         x=x.coerceIn(.3,7.7);y=y.coerceIn(.3,4.7)
+        if(mode=="mapping" && tick%5==0 && survey.lastOrNull()!=Point(x,y)) survey.add(Point(x,y))
     }
     private fun points(ps:List<Point>)=JsonArray(ps.map { JsonArray(listOf(JsonPrimitive(it.x),JsonPrimitive(it.y))) })
     private fun telemetry():JsonObject {
@@ -267,35 +298,43 @@ class DemoGateway(private val scope:CoroutineScope,private val receive:(String)-
                     active.isNotEmpty() || !boostEditable->"只能在任务开始前设置清洗速度；暂停时保持原设置"
                     else->""
                 }
-                val edges=demoEdges.getValue(kind)
-                put(kind,packet("task_type" to kind,"fresh" to (mode=="localization"),"map_id" to mapId,"run_id" to r.id,
+                val common=packet("task_type" to kind,"fresh" to (mode=="localization"),"map_id" to mapId,"run_id" to r.id,
                     "phase" to r.phase,"can_start" to (ready && !boostPending && active.isEmpty() && runs.values.none {it.phase=="PAUSED"}),"output_enabled" to false,
                     "pause_kind" to if(r.phase=="PAUSED" && r.pausedPhase.isNotEmpty()) "user" else "",
                     "paused_phase" to r.pausedPhase,"resume_sequence" to r.resumeSequence,
                     "can_resume" to (ready && !boostPending && r.phase=="PAUSED" && r.pausedPhase.isNotEmpty()),
                     "resume_blockers" to JsonArray(if(ready && r.phase=="PAUSED" && r.pausedPhase.isNotEmpty()) emptyList()
                         else listOf(packet("code" to "resume","message" to "模拟：尚无可继续的人工暂停任务或定位未就绪"))),
+                    "start_blockers" to JsonArray(if(ready) emptyList() else listOf(packet("code" to "localization","message" to "请设置初始位姿并等待定位稳定"))),
+                    "completed_at_ns" to if(r.phase=="COMPLETE") System.currentTimeMillis()*1_000_000 else 0)
+                if(kind==AREA_PATROL) {
+                    put(kind,JsonObject(common+patrol.status()+packet("can_set_lane_spacing" to (boostError.isEmpty() && !boostPending))))
+                    return@forEach
+                }
+                val edges=demoEdges.getValue(kind)
+                put(kind,JsonObject(common+packet(
                     "cleaning_speed" to r.cleaningSpeed,"forward_boost_percent" to r.boostPercent,
                     "forward_boost_enabled" to r.boost,"forward_boost_active" to boostActive,"forward_boost_editable" to boostEditable,
                     "can_set_forward_boost" to (boostError.isEmpty() && !boostPending),"forward_boost_setting_error" to boostError,
                     "can_set_cleaning_speed" to (boostError.isEmpty() && !boostPending),"cleaning_speed_setting_error" to boostError,
                     "forward_boost_cutoff_m" to .8,"forward_boost_cutoff_reached" to r.cutoff,
                     "forward_boost_reason" to when { !r.boost->"disabled";boostActive->"active";r.phase in terminal->"inactive_task";r.cutoff->"endpoint_cutoff";else->"waiting_follow" },
-                    "start_blockers" to JsonArray(if(ready) emptyList() else listOf(packet("code" to "localization","message" to "请设置初始位姿并等待定位稳定"))),
                     "start_edge_id" to "edge_0","current_edge_id" to "edge_${r.edge}","wall_fresh" to ready,"wall_valid" to ready,"center_wall_distance_m" to DemoGeometry.WALL_TARGET,
                     "wall_target_m" to DemoGeometry.WALL_TARGET,"wall_band_min_m" to DemoGeometry.WALL_MIN,"wall_band_max_m" to DemoGeometry.WALL_MAX,
                     "front_stop_m" to DemoGeometry.FRONT_STOP,"map_front_clearance_m" to edges[r.edge].remaining(Point(x,y)),
                     "route_chain_index" to if(kind=="l") 0 else null,"route_chain_count" to if(kind=="l") 2 else null,
                     "edge_count" to edges.size,"reason" to "模拟状态回放，不代表真实换边运动或空间可行性",
                     "completion_scope" to if(kind=="l") "remaining_open_route" else "rectangle_route","coverage_complete" to false,
-                    "remaining_contact_intervals" to JsonArray(listOf(packet("edge_id" to "edge_0","start" to 0,"end" to .2))),
-                    "completed_at_ns" to if(r.phase=="COMPLETE") System.currentTimeMillis()*1_000_000 else 0))
+                    "remaining_contact_intervals" to JsonArray(listOf(packet("edge_id" to "edge_0","start" to 0,"end" to .2))))))
 
             }
         }
         return packet("type" to "telemetry","active_client" to owner.ifEmpty { null },"task_busy" to (active.isNotEmpty() || runs.values.any {it.phase=="PAUSED"}),"operation_pending" to boostPending,
             "stream" to packet("session" to streamSession,"sequence" to ++streamSequence,"server_queue_ms" to 0,"control_age_ms" to 0),
-            "drive_output" to driveOutput,
+            "drive_output" to driveOutput,"rtk" to packet("fix" to "single","corrections" to "disabled"),
+            "water_quality" to packet("ph" to packet("status" to "ok","value" to 7.9,"temperature_c" to 26.5),
+                "ec" to packet("status" to "ok","value" to 1000,"temperature_c" to 26.5,"salinity_ppm" to 500,"tds_ppm" to 550),
+                "chlorine" to packet("status" to "ok","value" to .65),"turbidity" to packet("status" to "ok","value" to 3.25,"temperature_c" to 21.9)),
             "active_tasks" to JsonArray(active.map(::JsonPrimitive)),"can_set_initial_pose" to (mode=="localization" && active.isEmpty()),"tasks" to tasks,
             "state" to packet("connected" to true,"state" to "READY","source" to "NANO","armed" to true,"motion_authorized" to false,"allow_fifth_thruster" to true,"ack_age_sec" to .02,"ctrl_age_sec" to .02,"reason" to "模拟，不驱动硬件",
                 "connection_id" to "demo-serial","epoch" to 1,"result" to "OK","firmware_protocol_version" to 3,"firmware_protocol_compatible" to true,
@@ -303,7 +342,10 @@ class DemoGateway(private val scope:CoroutineScope,private val receive:(String)-
                 "last_stop_reason" to "","command_remaining_sec" to .15,"max_tx_gap_sec" to .052,"reconnects" to 0,"rejected_commands" to 0,"owner" to "demo"),"control_fresh" to true,
             "pose" to if(mode=="idle") JsonNull else packet("x" to x,"y" to y,"yaw" to yaw),
             "localization" to packet("fresh" to (mode=="localization"),"map_id" to mapId,"ready" to ready,"initial_pose_received" to (poseAt>0),"initial_pose_stamp_ns" to poseAt,"stable_elapsed_sec" to if(ready) 1 else 0,"stable_sec" to 1,"scan_fresh" to true,"pose_fresh" to true),
-            "runtime" to packet("mode" to mode,"phase" to mode.uppercase(),"session_id" to "demo-$session","current_map" to if(mode=="localization") mapName else "","busy" to false,"scan_fresh" to true,"map_available" to (mode!="idle"),"pose_fresh" to (mode!="idle"),"last_operation" to lastOperation,"last_saved" to saved,"maps_directory" to "/demo/maps","message" to "模拟数据，仅验证界面流程"))
+            "runtime" to packet("mode" to mode,"phase" to mode.uppercase(),"session_id" to "demo-$session","current_map" to if(mode=="localization") mapName else "","busy" to false,
+                "survey" to if(mode=="mapping") packet("source" to if(tick%100<50) "lidar" else "gnss_imu",
+                    "registered" to true,"position_fresh" to true,"heading_valid" to true) else EMPTY,
+                "scan_fresh" to (mode!="mapping" || tick%100<50),"map_available" to (mode!="idle"),"pose_fresh" to (mode!="idle"),"last_operation" to lastOperation,"last_saved" to saved,"maps_directory" to "/demo/maps","message" to "模拟数据，仅验证界面流程"))
     }
     @Synchronized override fun close() { live=false; job?.cancel() }
 }
