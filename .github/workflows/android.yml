@@ -33,7 +33,20 @@ jobs:
             "$sdkmanager" "platforms;android-36" "build-tools;35.0.0"
           fi
       - name: Build debug APK, run unit tests and lint
-        run: ./gradlew --no-daemon --continue --stacktrace assembleDebug testDebugUnitTest lintDebug
+        env:
+          ROBOLECTRIC_MIRROR: https://maven-central.storage-download.googleapis.com/maven2
+        run: |
+          # Shared runners can hit Maven Central's rate limit on the large native runtime.
+          cat > "$RUNNER_TEMP/robolectric.gradle" <<'EOF'
+          beforeSettings { settings ->
+              settings.dependencyResolutionManagement.repositories.maven {
+                  url = System.getenv('ROBOLECTRIC_MIRROR')
+                  content { includeGroup 'org.robolectric' }
+              }
+          }
+          EOF
+          export JAVA_TOOL_OPTIONS="-Drobolectric.dependency.repo.url=$ROBOLECTRIC_MIRROR"
+          ./gradlew --init-script "$RUNNER_TEMP/robolectric.gradle" --no-daemon --continue --stacktrace assembleDebug testDebugUnitTest lintDebug
       - name: Collect failure reports
         if: failure()
         uses: actions/upload-artifact@v4
