@@ -54,22 +54,7 @@ foreach ($name in 'patrol','water-map','on-demand','map-management','resume') {
 python tools/check_underwater_contract.py --reference $ref --captured "$reports/underwater-v4-wire.json"
 ```
 
-`WaterRuntimeReplayTest` 使用 `app/src/test/resources/water-runtime-*.jsonl.gz` 中的两组入站消息。它们取自[上游受管会话测试](https://github.com/YYYKblue/surface_robot/blob/4d4a778566b1cb9d36299fbba9edc9722bcb17a5/src/f1_operator_gateway/test/test_water_runtime_ros.py)，使用合成传感器并关闭硬件输出，临时目录前缀已统一。运行 Android 单元测试即可离线回放，覆盖室内无卫星输入、湖心无回波、快照预览与重载、定位、巡游启停和断点继续。
-
-### 在 Linux 上重新采集 ROS 回放
-
-这是可选的上游集成测试。使用已配置 ROS 2 Humble、colcon、Cartographer、Cyclone DDS 和上游依赖的 Ubuntu 22.04 或 WSL。在项目根目录执行下列命令。第一次构建使用上面准备好的参考仓库，从 Git 提取固定提交的 `src/`，无需旧的 tar 包。
-
-```bash
-bash tools/ros/rtk-linux-build.sh
-# 将下面的路径换成上一步输出的 ROS workspace
-ws=$HOME/.cache/pad-rtk-4d4a778.XXXXXXXX
-# 若系统已配好依赖，可跳过此行。以下命令复用 ROS 环境的 NumPy 和 certifi。
-python3 -m pip install --no-deps --target "$ws/test-deps" websockets==10.4 pyproj==3.6.1 transforms3d==0.4.2
-bash tools/ros/rtk-linux-test.sh "$ws"
-```
-
-构建脚本也可接收参考仓库路径作为首个参数。仅使用自己刚构建的工作空间。测试限定本机 ROS 通信，使用合成传感器数据。日志、JUnit XML 和原始 JSONL 写入 `app/build/reports/contracts/`，同名报告会被覆盖。采集插件不会改写仓库中的压缩回放文件。保留需要的报告后可以清理临时工作空间。Gradle clean 会删除本机的构建报告。
+`WaterRuntimeReplayTest` 使用 `app/src/test/resources/water-runtime-*.jsonl.gz` 中的两组入站消息。它们取自[上游受管会话测试](https://github.com/YYYKblue/surface_robot/blob/4d4a778566b1cb9d36299fbba9edc9722bcb17a5/src/f1_operator_gateway/test/test_water_runtime_ros.py)，使用合成传感器并关闭硬件输出，临时目录前缀已统一。平板端无需安装或构建 ROS。运行 Android 单元测试即可离线回放，覆盖室内无卫星输入、湖心无回波、快照预览与重载、定位、巡游启停和断点继续。
 
 ### 旧版回归的前提
 
@@ -123,6 +108,6 @@ app/src/main/java/cn/surface/operator/
   OperatorViewModel.kt    会话、生命周期、请求与诊断
   MainActivity.kt         Android 入口
 app/src/test/             单元、WebSocket、模拟流程与 UI 回归
-tools/                   上游契约校验和回放生成
+tools/                   Python 协议检查和测试数据生成
 docs/                    构建、维护与历史版本记录
 ```
