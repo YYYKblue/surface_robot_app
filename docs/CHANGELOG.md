@@ -2,6 +2,13 @@
 
 当前使用说明见 [README](../README.md)。历史章节保留当时的实现和验证结果，不代表最新版本仍保留所有显示图层，也不代表完成真机验收。
 
+首版设计与 v0.7.0 至 v0.13.0 的独立审查记录已合并整理。原始资料可查阅 [设计方案](https://github.com/YYYKblue/surface_robot_app/blob/v0.17.0/ANDROID_APP_PLAN.md)和[发布时的文档目录](https://github.com/YYYKblue/surface_robot_app/tree/v0.17.0/docs)。
+
+## v0.17.0 发布与兼容性核对（2026-12-30）
+
+- [GitHub Release](https://github.com/YYYKblue/surface_robot_app/releases/tag/v0.17.0) 对应 Android 提交 [975e8be](https://github.com/YYYKblue/surface_robot_app/commit/975e8be960222f20e23b3ecf15a48073f2c4c649)，版本码 19。发布附件为调试签名 APK。
+- 核对 [feature/cover 的巡游控制器](https://github.com/YYYKblue/surface_robot/blob/04ff629806c71a2f4a24ae52f91c40dc923c66f8/src/f1_area_patrol/README.md)。水面协议解码器与 RTK 基准一致，39 条出站样例通过。驱动比例、航线内缩、故障暂停与重新接入由机器人端处理。未更换 APK，未进行实船验证。
+
 ## v0.17.0 机器人 A 室内外建图与巡游（2026-12-15）
 
 - 对应 [RTK 分支 `4d4a778`](https://github.com/YYYKblue/surface_robot/commit/4d4a778566b1cb9d36299fbba9edc9722bcb17a5)。受管网关声明 `water_map_v1` 后可选择室内封闭水域或室外开阔水域。室外可设置栅格和无回波推定半径。保留旧网关及机器人 B 的协议。
@@ -42,7 +49,7 @@
 
 ## v0.13.0 op-3 沿墙清洗速度（2026-11-16）
 
-核对 `surface_robot/feature/op-3` 的 `9b296abf87c17fc9ed9a387ae2cdf290b54031a2`；详见 [同步与验证记录](OP3_CLEANING_SPEED_2026-11-16.md)。
+核对 `surface_robot/feature/op-3` 的 `9b296abf87c17fc9ed9a387ae2cdf290b54031a2`。
 
 - 清洗页将提速开关替换为 0～100 整数滑条及 ±1 微调，原始值由机器人映射为 0～50 辅助挡位；显示已确认值与挡位，0 关闭辅助。该值不是实测船速。
 - 使用 `cleaning_speed_v1` 与 `task/set_cleaning_speed`；严格检查回报整数、范围和映射一致性。旧网关禁用新入口，不回退固定挡位。
@@ -54,7 +61,7 @@
 
 ## v0.12.0 op-3 网络 RTT（2026-11-15）
 
-核对 `surface_robot/feature/op-3` 的 `e72bf4ea2634090e764dea3c044b58f1bdd72ec6`；详见 [同步与验证记录](OP3_NETWORK_RTT_2026-11-15.md)。
+核对 `surface_robot/feature/op-3` 的 `e72bf4ea2634090e764dea3c044b58f1bdd72ec6`。
 
 - 水面顶部、水下控制区分别显示实际控制 WebSocket 的 Ping/Pong RTT；500 ms 探测周期，使用平板单调时钟，网络线程测量，界面约 50 ms 刷新。
 - 绿色 <100 ms、黄色 100–<250 ms、红色 ≥250 ms / 250 ms 未回复 / 过期 / 断线。首次等待黄色，模拟灰色且不伪造数值。
@@ -65,7 +72,7 @@
 
 ## v0.11.0 水下 H7 与双机控制（2026-11-12）
 
-核对 `surface_robot/feature/op-2` 的 `fedb6a1768962f8dd7570c4500cf03330718a26e`；详见 [适配与验证记录](OP2_UNDERWATER_UPGRADE_2026-11-12.md)。
+核对 `surface_robot/feature/op-2` 的 `fedb6a1768962f8dd7570c4500cf03330718a26e`。
 
 - 独立连接水下 `under_control`（默认同主机 8766），严格协商 `under-operator-v1`／`h7_under_original_v6`。水面协议、任务、地图和权限保持独立，任一端缺席不妨碍另一端。
 - 清洗与手动页加入水下方向盘、0～100% 输出调节与 H7 回报；按住运动、松开停止，0% 后须重新按方向，水下左右为转向。保留水面滚刷／第五电推独立功能。
@@ -77,7 +84,7 @@
 
 ## v0.10.0 人工暂停续跑与地图管理（2026-11-11）
 
-核对 `surface_robot/feature/op-2` 的 `8e8f2df146366b7cd32c997d0f64c6df358484bc`；详见 [适配与验证记录](OP2_TASK_MAP_UPGRADE_2026-11-11.md)。
+核对 `surface_robot/feature/op-2` 的 `8e8f2df146366b7cd32c997d0f64c6df358484bc`。
 
 - 矩形与开放多边清洗支持人工暂停后继续原任务。请求绑定原 `run_id`，同一任务 `resume_sequence` 递增或最终回复后确认，超时和重连不重发。
 - 区分人工暂停与故障停机，显示恢复阻断原文；暂停继续占用任务，禁止手动、位姿重设、另一任务、提速修改及地图写操作。新网关移除独立停止入口，保留开始、暂停／继续和取消；旧网关保持旧操作。
@@ -89,7 +96,7 @@
 
 ## v0.9.0 op-2 协议与直接手动操作（2026-11-11）
 
-核对 `surface_robot/feature/op-2` 的 `f33743cf9a53689a757a49400af19262f1dc2ba0`；详见 [适配与验证记录](OP2_UPGRADE_2026-11-11.md)。
+核对 `surface_robot/feature/op-2` 的 `f33743cf9a53689a757a49400af19262f1dc2ba0`。
 
 - 新网关支持主驱动 0～100% 整数 PWM，增加滑条、±1 微调并保留 25/50/75% 快捷选择；旧网关保留三档。
 - 移除“启用手动驾驶”步骤，直接按方向键或开启辅助输出；中断后清除旧意图，新操作即可恢复。
@@ -101,7 +108,7 @@
 
 ## v0.8.0 Windows 手动发送优化同步（2026-11-10）
 
-核对 `surface_robot/develop` 的 `8b8a46c19721ef0aa41afa4b36193690c69655ae`。相对 v0.7.0 基线仅 Windows `operator_app` 更新，ROS 文件与 WebSocket 协议未变；详见 [Windows 同步记录](WINDOWS_SYNC_2026-11-10.md)。
+核对 `surface_robot/develop` 的 `8b8a46c19721ef0aa41afa4b36193690c69655ae`。相对 v0.7.0 基线仅 Windows `operator_app` 更新，ROS 文件与 WebSocket 协议未变。
 
 - 新增 Android 专用后台 `ManualSender`，按约 50 ms 节拍发送当前手动意图；界面只刷新快照和存活时间，发送器管理递增序号。沿用 OkHttp 已有的异步读写结构。
 - 增加 250 ms 界面意图期限：到期撤销并锁住旧驾驶，界面恢复后需要用户重新明确启用；不得由迟到回调、旧快照或重连恢复旧运动。
@@ -109,11 +116,11 @@
 - 保留 800 ms 遥测门槛、网关默认 250 ms 手动输入看门狗、串口桥默认 250 ms 指令有效期和发送积压断开策略。
 - 模拟网关在其所属界面协程中处理后台送入的输入，保持模拟状态与 Android 界面状态的线程边界。
 
-版本码为 8。自动验证见 [本轮验证记录](WINDOWS_SYNC_2026-11-10.md#验证记录)；上游 Windows 的实测反馈不等于本版 Android 真机或实船验收。
+版本码为 8。94 项 Android 测试通过，其中包括发送节拍和双向通信检查。上游 Windows 的实测反馈不等于本版 Android 真机或实船验收。
 
 ## v0.7.0 develop 稳定版核对与操作门控修复（2026-11-09）
 
-核对 `surface_robot/develop` 的 `f1d712617408acf0a9469e5fedb5763469ba2145`，详见 [审查及部署记录](DEVELOP_REVIEW_2026-11-09.md)。
+核对 `surface_robot/develop` 的 `f1d712617408acf0a9469e5fedb5763469ba2145`。
 
 - 保留 v0.6.0 的压缩地图、独立轨迹/诊断、接收合并和遥测时效处理；新稳定分支不要求变更出站控制协议。
 - 重连后依据有效任务状态选择唯一运行或暂停的任务，避免默认矩形页锁住开放多边任务的停止入口；不自动发送任务命令。
@@ -122,7 +129,7 @@
 - 启动条件增加中文解释与机器人原文，区分共享定位就绪和各任务控制器的启动许可；保留原门控。
 - 整理当前说明、历史变更和稳定版审查记录；契约/回放脚本默认基线改为 `develop`。
 
-版本码为 7。自动验证结果见 [审查记录的验证部分](DEVELOP_REVIEW_2026-11-09.md#验证记录)；本版本尚未进行平板真机和实船验收。
+版本码为 7。81 项 Android 测试通过。本版本尚未进行平板真机和实船验收。
 
 ## 历史记录
 
