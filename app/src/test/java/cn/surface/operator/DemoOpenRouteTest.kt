@@ -13,6 +13,10 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.time.Duration
 
+internal fun DemoGateway.demoMapping(action:String,session:String,kind:String="") =
+    send(JsonObject(packet("op" to "mapping","action" to action,"request_id" to "$action-$kind","session_id" to session) +
+        if(kind.isNotEmpty()) packet("task_type" to kind) else EMPTY))
+
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk=[34])
 class DemoOpenRouteTest {
@@ -30,8 +34,10 @@ class DemoOpenRouteTest {
                 "request_id" to value,"run_id" to task.str("run_id")))
             try {
                 gateway.connect()
+                gateway.demoMapping("locate","demo-1")
                 gateway.send(packet("op" to "initial_pose","x" to 1,"y" to 1,"yaw" to 0,"request_id" to "pose"))
                 shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1100))
+                gateway.demoMapping("enable_task","demo-1",kind)
                 action("start")
                 shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(4500))
                 val run=task.str("run_id");val edge=task.str("current_edge_id");val phase=task.str("phase")
@@ -58,8 +64,10 @@ class DemoOpenRouteTest {
         },{_,_->})
         try {
             gateway.connect()
+            gateway.demoMapping("locate","demo-1")
             gateway.send(packet("op" to "initial_pose","x" to 1,"y" to 1,"yaw" to 0,"request_id" to "pose"))
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1100))
+            gateway.demoMapping("enable_task","demo-1","l")
             gateway.send(packet("op" to "task","task_type" to "l","action" to "start","request_id" to "start"))
             tasks.clear()
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(19))

@@ -24,7 +24,8 @@ import kotlinx.coroutines.withContext
 import kotlin.math.*
 
 private data class MapViewKey(val preview:GridMap?,val session:String,val frame:String?)
-private data class RenderedMap(val grid:GridMap,val image:ImageBitmap,val key:MapViewKey)
+private data class RenderedTile(val left:Int,val top:Int,val image:ImageBitmap)
+private data class RenderedMap(val grid:GridMap,val tiles:List<RenderedTile>,val key:MapViewKey)
 private class ReferenceKey(val value:Any) {
     override fun equals(other:Any?)=other is ReferenceKey && other.value===value
     override fun hashCode()=System.identityHashCode(value)
@@ -68,7 +69,11 @@ fun MapPanel(state:OperatorState,onPose:(Pose?)->Unit,modifier:Modifier=Modifier
         // The receive worker normally prepares this image already. This fallback also
         // handles directly constructed mock/test grids; keep the old image and its
         // geometry together until the replacement is ready instead of flashing blank.
-        value=withContext(Dispatchers.Default) {RenderedMap(incomingGrid,incomingGrid.prepareImage().asImageBitmap(),viewKey)}
+        value=withContext(Dispatchers.Default) {
+            RenderedMap(incomingGrid,incomingGrid.prepareTiles().map {
+                RenderedTile(it.left,it.top,it.bitmap.asImageBitmap())
+            },viewKey)
+        }
     }
     val display=rendered?.takeIf {incomingGrid!=null && it.key==viewKey}
     val grid=display?.grid
@@ -122,6 +127,7 @@ fun MapPanel(state:OperatorState,onPose:(Pose?)->Unit,modifier:Modifier=Modifier
             TextButton(onClick={zoom=(zoom/1.4f).coerceAtLeast(.5f)}) { Text("−") }
             TextButton(onClick={zoom=(zoom*1.4f).coerceAtMost(10f)}) { Text("＋") }
         }
+        if(grid?.outdoor==true) WaterMapLegend()
         Box(Modifier.weight(1f).fillMaxWidth().clipToBounds().background(Color(0xFFF0F4F6))) {
             var start by remember(grid,picking) { mutableStateOf<Offset?>(null) }
             var end by remember(grid,picking) { mutableStateOf<Offset?>(null) }
@@ -149,8 +155,19 @@ fun MapPanel(state:OperatorState,onPose:(Pose?)->Unit,modifier:Modifier=Modifier
             }) {
                 val tr=grid?.let {MapTransform(it,size.width.toDouble(),size.height.toDouble(),zoom.toDouble(),Point(pan.x.toDouble(),pan.y.toDouble()),bounds!!)}
                 if(tr!=null) {
-                    drawImage(display.image,dstOffset=IntOffset(tr.left.roundToInt(),(tr.bottom-grid.height*grid.resolution*tr.scale).roundToInt()),
-                        dstSize=IntSize((grid.width*grid.resolution*tr.scale).roundToInt().coerceAtLeast(1),(grid.height*grid.resolution*tr.scale).roundToInt().coerceAtLeast(1)),filterQuality=FilterQuality.None)
+                    val step=grid.resolution*tr.scale
+                    val top=tr.bottom-grid.height*step
+                    // Round shared edges identically so pan and zoom never open gaps between tiles.
+                    for(tile in display.tiles) {
+                        val x0=(tr.left+tile.left*step).roundToInt()
+                        val y0=(top+tile.top*step).roundToInt()
+                        val x1=(tr.left+(tile.left+tile.image.width)*step).roundToInt()
+                        val y1=(top+(tile.top+tile.image.height)*step).roundToInt()
+                        if(x1<=0 || y1<=0 || x0>=size.width || y0>=size.height || x1<=x0 || y1<=y0) continue
+                        drawImage(tile.image,dstOffset=IntOffset(x0,y0),dstSize=IntSize(x1-x0,y1-y0),filterQuality=FilterQuality.None)
+                    }
+                    val planColor=if(grid.outdoor) Color(0xFF82C8FF) else Color(0xFF3973AB)
+                    val trackColor=if(grid.outdoor) Color(0xFF65EDAB) else Teal
                     fun arrow(x:Double,y:Double,yaw:Double,color:Color) {
                         if(!x.isFinite()||!y.isFinite()||!yaw.isFinite()) return
                         val p=tr.worldToScreen(Point(x,y)).let {Offset(it.x.toFloat(),it.y.toFloat())}
@@ -162,14 +179,14 @@ fun MapPanel(state:OperatorState,onPose:(Pose?)->Unit,modifier:Modifier=Modifier
                         };drawPath(path,color);drawPath(path,Color.White,style=Stroke(2f))
                     }
                     screenPlan.update(planLines,grid,size.width,size.height,zoom,pan,tr)
-                    screenPlan.paths.forEach {drawPath(it,Color(0xFF3973AB),style=Stroke(2.dp.toPx(),
+                    screenPlan.paths.forEach {drawPath(it,planColor,style=Stroke(2.dp.toPx(),
                         pathEffect=PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(),4.dp.toPx()))))}
                     screenTracks.update(trackLines,grid,size.width,size.height,zoom,pan,tr)
-                    screenTracks.paths.forEach {drawPath(it,Teal,style=Stroke(2.5.dp.toPx()))}
-                    screenTracks.dots.forEach {drawCircle(Teal,1.5.dp.toPx(),it)}
+                    screenTracks.paths.forEach {drawPath(it,trackColor,style=Stroke(2.5.dp.toPx()))}
+                    screenTracks.dots.forEach {drawCircle(trackColor,1.5.dp.toPx(),it)}
                     if(preview==null) {
                         val pose=state.telemetry.obj("pose")
-                        if(livePose && pose.isNotEmpty()) arrow(pose.num("x",Double.NaN),pose.num("y",Double.NaN),pose.num("yaw",Double.NaN),Teal)
+                        if(livePose && pose.isNotEmpty()) arrow(pose.num("x",Double.NaN),pose.num("y",Double.NaN),pose.num("yaw",Double.NaN),trackColor)
                         state.candidate?.takeIf {it.revision==grid.revision}?.let {arrow(it.x,it.y,it.yaw,Color(0xFF9252B5))}
                     }
                 }
@@ -193,5 +210,17 @@ fun MapPanel(state:OperatorState,onPose:(Pose?)->Unit,modifier:Modifier=Modifier
             else -> "绿色箭头：机器人位置 · 绿线：实际轨迹"
         },
             Modifier.padding(12.dp),style=MaterialTheme.typography.labelMedium,color=Muted)
+    }
+}
+
+@Composable private fun WaterMapLegend() {
+    FlowRow(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=4.dp),
+        horizontalArrangement=Arrangement.spacedBy(12.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+        WaterCell.entries.forEach { cell ->
+            Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(4.dp)) {
+                Box(Modifier.size(12.dp).background(Color(cell.color),MaterialTheme.shapes.extraSmall))
+                Text(cell.label,style=MaterialTheme.typography.labelMedium,color=Ink)
+            }
+        }
     }
 }

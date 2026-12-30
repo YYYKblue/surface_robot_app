@@ -18,6 +18,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -121,13 +122,7 @@ private val Background=Color(0xFFF1F5F7)
             }
         }
     }
-    val pages=Page.entries.filter {
-        when(it) {
-            Page.WATER -> s.robot==RobotProfile.A
-            Page.CAMERAS -> s.robot==RobotProfile.B
-            else -> true
-        }
-    }
+    val pages=Page.entries.filter {it!=Page.WATER || s.robot==RobotProfile.A}
     if(vertical) Column(Modifier.width(76.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(5.dp)){pages.forEach {item(it)}}
     else Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(4.dp),horizontalArrangement=Arrangement.SpaceEvenly){pages.forEach {item(it)}}
 }
@@ -141,7 +136,7 @@ private val Background=Color(0xFFF1F5F7)
         Page.MAPPING->MappingPage(s,vm)
         Page.MAPS->MapsPage(s,vm)
         Page.WATER->Unit // Responsive dashboard occupies the full content pane.
-        Page.CAMERAS->CameraPage(vm.cameraHostUrl,s.demo || !s.foreground)
+        Page.CAMERAS->key(s.robot) {CameraPage(vm.cameraHostUrl,s.demo || !s.foreground)}
         Page.DIAGNOSTICS->Unit // Dedicated bounded LazyColumn outside the scrolling Panel.
         Page.SETTINGS->Settings(s,vm)
     }
@@ -166,42 +161,49 @@ private val Background=Color(0xFFF1F5F7)
         return
     }
     Title("自动任务","先定位，再检查启动条件")
+    if(s.onDemandTasks) {
+        Text("地图：${s.runtime.str("current_map").ifBlank {"未载入"}}",color=Muted)
+        s.runtime.waterDetails?.let {Text(it,style=MaterialTheme.typography.bodySmall,color=Muted)}
+        if(s.runtime.str("mode")=="map") Action("开始定位",s.canMapping("locate")){vm.mapping("locate")}
+        LocalizationControls(s,vm)
+    }
     Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
         taskNames.filterKeys {it!=AREA_PATROL}.forEach { (kind,label)->
-            FilterChip(s.taskKind==kind,{vm.taskKind(kind)},label={Text(label)},enabled=s.canSelectTask)
+            FilterChip(s.taskKind==kind,{vm.taskKind(kind)},label={Text(label)},enabled=s.canChooseTask(kind))
         }
     }
     if(s.supportsTaskKind(AREA_PATROL)) FilterChip(s.taskKind==AREA_PATROL,{vm.taskKind(AREA_PATROL)},
-        label={Text(taskNames.getValue(AREA_PATROL))},enabled=s.canSelectTask)
-    val loc=s.localization;val task=s.task
+        label={Text(taskNames.getValue(AREA_PATROL))},enabled=s.canChooseTask(AREA_PATROL))
+    if(s.onDemandTasks) {
+        if(s.fresh && s.anyLocalizationReady && s.hasTaskCatalog) {
+            val errors=s.runtime.obj("feature_errors")
+            taskNames.forEach { (kind,label) ->
+                val reason=errors.str(kind)
+                if(s.supportsTaskKind(kind) && reason.isNotBlank() && kind !in s.availableTasks)
+                    Text("$label：$reason",color=Muted)
+            }
+        }
+        if(!s.taskFeatureEnabled) Action("启用所选功能",s.canMapping("enable_task")){vm.mapping("enable_task")}
+    }
+    val task=s.task
     val patrol=s.taskKind==AREA_PATROL
-    if(patrol) PatrolSettings(s,vm) else CleaningSpeedPanel(s,vm::previewCleaningSpeed,
-        {vm.state.value.cleaningSpeedDraft?.let(vm::setCleaningSpeed)},vm::setCleaningSpeed,vm::cancelCleaningSpeedEdit)
-    if(s.taskKind=="l") {
+    if(s.taskFeatureEnabled) {
+        if(patrol) PatrolSettings(s,vm) else CleaningSpeedPanel(s,vm::previewCleaningSpeed,
+            {vm.state.value.cleaningSpeedDraft?.let(vm::setCleaningSpeed)},vm::setCleaningSpeed,vm::cancelCleaningSpeedEdit)
+    }
+    if(s.taskKind=="l" && s.taskFeatureEnabled) {
         Info("仅执行起始位置之后的墙段，到墙链末端停止；清洗全链请从首边入口附近开始。")
         s.routeChainLabel?.let { label ->
             Text((if(s.fresh && task.flag("fresh")) "" else "上次记录 · ")+label,color=Muted)
             Text("独立墙链之间不自动转场；切换墙链需在机器人端配置并重启。",style=MaterialTheme.typography.bodySmall,color=Muted)
         }
     }
-    val locText=when {
-        !s.fresh || !loc.flag("fresh")->"定位状态未知或过期"
-        !loc.flag("initial_pose_received")->"尚未设置初始位姿"
-        loc.flag("ready")->"定位已就绪"
-        else->"等待定位稳定 ${"%.1f".format(loc.num("stable_elapsed_sec"))} / ${"%.1f".format(loc.num("stable_sec",1.0))} 秒"
-    }
-    Info(listOfNotNull(locText,s.localizationSource?.let {"位姿来源 · $it"},
-        loc.str("reason").takeIf {s.fresh && loc.flag("fresh") && it.isNotBlank()}).joinToString("\n"))
-    OutlinedButton(onClick={vm.pick(!s.picking)},enabled=s.canPose,modifier=Modifier.fillMaxWidth().heightIn(min=48.dp)) {Text(if(s.picking) "取消位姿编辑" else "设置初始位置与船头方向")}
-    if(s.picking) {
-        s.candidate?.let { Text("x ${"%.2f".format(it.x)} m  ·  y ${"%.2f".format(it.y)} m\n船头 ${"%.1f".format(Math.toDegrees(it.yaw))}°",color=Muted) }
-        Action("发布初始位姿",s.canPose && s.candidate!=null,onClick=vm::publishPose)
-    }
+    if(!s.onDemandTasks) LocalizationControls(s,vm)
     HorizontalDivider()
     Text(s.taskPhaseLabel,style=MaterialTheme.typography.titleLarge,color=Teal)
     Text(if(s.demo) "模拟，不驱动硬件" else if(s.fresh && task.flag("fresh")) {if(task.flag("output_enabled")) "实际输出模式" else "预览模式，不驱动硬件"} else "输出模式未确认",color=Muted)
     Info(if(s.taskPaused) s.resumeConditionText else s.startConditionText,if(s.taskPaused) !s.canResumeTask else !s.canStart)
-    if(!s.taskPaused && s.fresh && loc.flag("fresh") && loc.flag("ready") && task.flag("fresh") && !task.flag("can_start"))
+    if(!s.taskPaused && s.fresh && s.localizationReady && task.flag("fresh") && !task.flag("can_start"))
         Text("定位就绪与任务启动检查分别判断；请按所选任务的原始原因排查。",style=MaterialTheme.typography.bodySmall,color=Muted)
     Action(if(patrol) "开始巡游" else "开始新任务",s.canStart){vm.task("start")}
     if(!s.taskResumeSupported) Action("停止任务",s.canTaskAction("stop"),true){vm.task("stop")}
@@ -230,6 +232,16 @@ private val Background=Color(0xFFF1F5F7)
         if(!patrol) Text("剩余接触区间：${task["remaining_contact_intervals"] ?: "未提供"}",style=MaterialTheme.typography.bodySmall)
     }
     if(!patrol) Text("靠近阶段不做路径搜索或环境碰撞检查。",style=MaterialTheme.typography.bodySmall,color=Muted)
+}
+@Composable private fun LocalizationControls(s:OperatorState,vm:OperatorViewModel) {
+    Info(s.localizationText)
+    if(s.runtime.waterMode==WaterMode.OUTDOOR && s.canPose && !s.localization.flag("initial_pose_received"))
+        Text("在已建水域内指定船体中心，并对准真实船头方向。",style=MaterialTheme.typography.bodySmall,color=Muted)
+    OutlinedButton(onClick={vm.pick(!s.picking)},enabled=s.canPose,modifier=Modifier.fillMaxWidth().heightIn(min=48.dp)) {Text(if(s.picking) "取消位姿编辑" else "设置初始位置与船头方向")}
+    if(s.picking) {
+        s.candidate?.let { Text("x ${"%.2f".format(it.x)} m  ·  y ${"%.2f".format(it.y)} m\n船头 ${"%.1f".format(Math.toDegrees(it.yaw))}°",color=Muted) }
+        Action("发布初始位姿",s.canPose && s.candidate!=null,onClick=vm::publishPose)
+    }
 }
 @Composable private fun H7TaskPage(s:OperatorState,underIdle:Boolean,task:(String)->Unit) {
     val bow=s.h7Bow
@@ -266,16 +278,19 @@ private val Background=Color(0xFFF1F5F7)
 
 @Composable private fun PatrolSettings(s:OperatorState,vm:OperatorViewModel) {
     val spacing=s.laneSpacing
-    OutlinedTextField(s.laneSpacingDraft ?: spacing?.toString().orEmpty(),vm::editLaneSpacing,
-        label={Text("航线间距（米）")},placeholder={Text("0.10–10.00")},enabled=s.canEditLaneSpacing,
+    val invalid=s.laneSpacingDraft!=null && s.requestedLaneSpacing==null
+    val range="${s.minimumLaneSpacing.decimal(2)}–10.00"
+    OutlinedTextField(s.laneSpacingDraft ?: spacing?.spacingLabel().orEmpty(),vm::editLaneSpacing,
+        label={Text("航线间距（米）")},placeholder={Text(range)},enabled=s.canEditLaneSpacing,isError=invalid,
         singleLine=true,keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Decimal),
         modifier=Modifier.fillMaxWidth().onFocusChanged {if(it.isFocused) vm.stopUnderwater("spacing_input")})
+    if(invalid) Text("间距须在 $range m 内，至少一个地图栅格。",color=Danger,style=MaterialTheme.typography.bodySmall)
     Action("更新航线",s.canEditLaneSpacing && s.requestedLaneSpacing!=null, onClick=vm::applyLaneSpacing)
     val request=s.pending.values.firstOrNull {it.action=="set_lane_spacing"}
     Text(when {
-        request!=null -> "等待机器人确认间距 ${request.command.spacing("spacing_m")} m"
+        request!=null -> "等待机器人确认间距 ${request.command.spacing("spacing_m")?.spacingLabel()} m"
         spacing==null -> "等待当前地图的巡游控制器回报"
-        else -> "机器人已确认间距 ${spacing} m"
+        else -> "机器人已确认间距 ${spacing.spacingLabel()} m"
     },color=Muted)
     if(s.fresh && s.task.flag("fresh")) {
         val t=s.task
@@ -289,8 +304,13 @@ private val Background=Color(0xFFF1F5F7)
             val progress=if(t.long("lanes_done")>0 || t.str("phase") in setOf("PATROLLING","PAUSED","COMPLETE"))
                 "\n本次已完成航带 $done / $total" else ""
             val preview=previewLanes?.let {"完整预览：$it 条航带"} ?: "等待完整航线预览"
-            Info("$preview$progress\n规划水域 $area m² · 裁切排除 $skipped m²\n实走覆盖占规划水域 $coverage")
-            if(previewLanes!=null && t.flag("can_start"))
+            val disconnected=t.finiteNumber("disconnected_m2")?.takeIf {it>0}?.let {"\n不连通水域 ${it.decimal(2)} m²"}.orEmpty()
+            Info("$preview$progress\n规划水域 $area m² · 裁切排除 $skipped m²$disconnected\n实走覆盖占规划水域 $coverage")
+            if(s.runtime.waterMode==WaterMode.OUTDOOR || t.str("water_source")=="water_map")
+                Text("请核对长边航向、换行和接入点。推定空闲区可能有障碍，巡游不提供实时避障。",color=Muted)
+            if(t.flag("can_start") && t.obj("patrol_plan").arr("points").size<2)
+                Text("等待航线预览，请在开始前核对蓝色虚线。",color=Danger)
+            else if(previewLanes!=null && t.flag("can_start"))
                 Text("从船位最近的规划点开始，沿剩余航程较长的一端巡游。",color=Muted)
         } else {
             Info("已完成航带 $done / $total\n选中水域 $area m² · 跳过 $skipped m²\n实走带宽覆盖 $coverage")
@@ -368,15 +388,37 @@ private val Background=Color(0xFFF1F5F7)
     Row(verticalAlignment=Alignment.CenterVertically) {Text(label,Modifier.weight(1f),fontWeight=FontWeight.SemiBold);Text("$value%");Switch(on,toggle,enabled=enabled)}
     Slider(value.toFloat(),{change(it.toInt())},valueRange=-100f..100f,steps=39,enabled=enabled)
 }
-@Composable private fun MappingPage(s:OperatorState,vm:OperatorViewModel) {
+@Composable internal fun MappingPage(s:OperatorState,vm:OperatorViewModel) {
     var name by remember {mutableStateOf("")}
     var confirm by remember {mutableStateOf(false)}
     Title("建图","使用手动驾驶探索，地图保存在机器人端")
-    Text("新版网关的建图底图默认最多每 2 秒更新一次，船体位姿独立刷新。",style=MaterialTheme.typography.bodySmall,color=Muted)
-    Info(if(s.mappingSupported) "模式：${s.runtime.str("phase","待机")}\n${s.runtime.str("message")}" else "需要受管网关 operator_system.launch.py",!s.mappingSupported)
-    if(s.fresh && s.mappingSupported) Text(if(s.runtime.flag("scan_fresh")) "雷达扫描正常" else "当前无有效雷达扫描",color=Muted)
+    val mapping=s.runtime.str("mode")=="mapping"
+    val phase=when(val value=s.runtime.str("phase","待机")) {
+        "IDLE" -> "待机"
+        "MAPPING" -> "建图中"
+        "MAP_LOADED" -> "已载入地图"
+        "LOCALIZATION" -> "定位中"
+        "STARTING" -> "启动中"
+        "SAVING" -> "保存中"
+        "STOPPING" -> "退出中"
+        "ERROR" -> "异常"
+        else -> value
+    }
+    val status=when {
+        !s.fresh -> "连接中断或状态过期，等待最新建图状态"
+        !s.mappingSupported -> "需要受管网关 operator_system.launch.py"
+        else -> listOfNotNull("模式：$phase",s.runtime.waterDetails,
+            s.runtime.str("message").takeIf {it.isNotBlank()}).joinToString("\n")
+    }
+    Info(status,!s.fresh || !s.mappingSupported)
+    if(s.fresh && s.mappingSupported) Text(s.waterUpdateText ?:
+        if(s.runtime.flag("scan_fresh")) "雷达扫描正常" else "当前无有效雷达扫描",color=Muted)
+    if(s.fresh && mapping && s.runtime.obj("survey").flag("water_capacity_exceeded"))
+        Info("已超出地图容量，部分区域未记录。请先尝试保存，再分区建图或调大栅格。",true)
     s.surveyText?.let {Info(it)}
-    Action("开始建图",s.canMapping("start")){vm.mapping("start")}
+    if(mapping && !s.h7Navigation && s.fresh) s.snapshotBlockReason?.let {Info(it,true)}
+    if(!mapping && s.waterMapSupported) NewWaterMap(s.waterDraft,s.canConfigureWaterMap,vm::editWaterMapping)
+    if(!mapping || !s.waterMapSupported) Action("开始建图",s.canMapping("start")){vm.mapping("start")}
     OutlinedButton({vm.page(Page.MANUAL)},modifier=Modifier.fillMaxWidth()){Text("前往手动驾驶探索")}
     if(!s.h7Navigation) {
         OutlinedTextField(name,{if(it.length<=80) name=it},label={Text("地图名称")},placeholder={Text("留空自动命名")},modifier=Modifier.fillMaxWidth().onFocusChanged {if(it.isFocused) vm.stopManual("text_input")},singleLine=true)
@@ -385,7 +427,16 @@ private val Background=Color(0xFFF1F5F7)
     Action("保存并结束建图",s.canMapping("save_end")){vm.mapping("save_end",name)}
     if(!s.h7Navigation) OutlinedButton({vm.stopManual("confirm_discard");confirm=true},enabled=s.canMapping("discard"),modifier=Modifier.fillMaxWidth()){Text("放弃未保存的建图",color=Danger)}
     val saved=s.runtime.obj("last_saved")
-    if(saved.isNotEmpty()) Info("最近保存：${saved.str("name")}\n${saved.arr("paths").joinToString("\n") {(it as? JsonPrimitive)?.contentOrNull.orEmpty()}}")
+    if(saved.isNotEmpty()) {
+        val paths=saved.arr("paths").mapNotNull {(it as? JsonPrimitive)?.contentOrNull}
+        var expanded by remember(saved) {mutableStateOf(false)}
+        val summary=paths.filter {it.endsWith(".pbstream") || it.endsWith(".water.pgm")}
+            .ifEmpty {paths.take(2)}.map {it.substringAfterLast('/')}
+        val details=if(paths.isEmpty()) "" else " · ${paths.size} 个文件\n"+(if(expanded) paths else summary).joinToString("\n")
+        Info("最近保存：${saved.str("name")}$details")
+        if(paths.isNotEmpty()) TextButton({expanded=!expanded}) {Text(if(expanded) "收起路径" else "查看全部文件路径")}
+    }
+    Text("建图底图默认最多每 2 秒更新一次，船体位姿独立刷新。",style=MaterialTheme.typography.bodySmall,color=Muted)
     if(s.h7Navigation) Text("FAST-LIO 按时间戳命名，保存到 Nano 的 map/ 目录。",color=Muted)
     else Text("保存位置：${s.runtime.str("maps_directory","Nano 工作空间 maps/")}\n保存失败会保留建图；可到地图库重试导出。",style=MaterialTheme.typography.bodySmall,color=Muted)
     if(confirm) AlertDialog(onDismissRequest={confirm=false},title={Text("放弃本次建图？")},text={Text("未保存的内容将丢失，此前保存的地图会保留。")},confirmButton={TextButton({confirm=false;vm.mapping("discard",confirmed=true)}){Text("放弃",color=Danger)}},dismissButton={TextButton({confirm=false}){Text("返回")}})
@@ -393,6 +444,7 @@ private val Background=Color(0xFFF1F5F7)
 @Composable internal fun MapsPage(s:OperatorState,vm:OperatorViewModel) {
     Title("地图库",if(s.h7Navigation) "加载地图后等待 FAST-LIO 定位" else "预览与加载分开，加载后需重新设置初始位姿")
     Text("当前地图：${s.runtime.str("current_map","未加载").ifBlank {"未加载"}}",color=Teal)
+    s.runtime.waterDetails?.let {Text(it,color=Muted)}
     Action("刷新列表",s.canMapping("list")){vm.mapping("list")}
     if(s.catalog.isEmpty()) Info("尚无地图列表，请连接受管网关后刷新。")
     s.catalog.forEach {entry->
@@ -402,6 +454,8 @@ private val Background=Color(0xFFF1F5F7)
             Row(Modifier.padding(14.dp),verticalAlignment=Alignment.CenterVertically) {
                 RadioButton(selected,{vm.selectMap(name,entry.str("snapshot_id"))},enabled=s.pending.isEmpty())
                 Column {Text(name,fontWeight=FontWeight.SemiBold);Text(if(entry.flag("valid")) "文件完整 · ${entry.str("saved_at")}" else if(entry.flag("recoverable")) "待导出 · ${entry.str("reason")}" else "不可用 · ${entry.str("reason")}",style=MaterialTheme.typography.bodySmall,color=Muted)
+                    entry.waterDetails?.let {Text(it,style=MaterialTheme.typography.bodySmall,color=Ink)}
+                    if(entry.flag("water_capacity_exceeded")) Text("建图曾超出容量，部分区域可能缺失，请预览核对",color=Danger)
                     if(entry.str("snapshot_id").isNotBlank()) Text("快照 ${entry.str("snapshot_id")}",style=MaterialTheme.typography.bodySmall,color=Muted)}
             }
         }
@@ -452,7 +506,10 @@ private val Background=Color(0xFFF1F5F7)
 @Composable private fun Footer(s:OperatorState) {
     Column(Modifier.fillMaxWidth().background(Color(0xFFE6EEF1)).padding(horizontal=16.dp,vertical=6.dp)) {
         val distance=s.wallDistance
-        if(s.h7Navigation) Text("水面实际轨迹 ${s.h7ActualTrack.sumOf {it.size}} 点",style=MaterialTheme.typography.labelMedium,color=Ink)
+        val notice=s.mappingNotice
+        if(notice!=null) Text(notice.text,style=MaterialTheme.typography.labelMedium,
+            color=if(notice.warning) Danger else Ink,maxLines=1,overflow=TextOverflow.Ellipsis)
+        else if(s.h7Navigation) Text("水面实际轨迹 ${s.h7ActualTrack.sumOf {it.size}} 点",style=MaterialTheme.typography.labelMedium,color=Ink)
         else if(s.taskKind==AREA_PATROL) Text("巡游实际轨迹 ${s.task.obj("actual_track").long("point_count")} 点",style=MaterialTheme.typography.labelMedium,color=Ink)
         else Text("船体中心距左墙：${distance?.let {"%.3f m".format(it)} ?: "无有效观测"}  ·  "+
             if(s.task.obj("actual_track").flag("truncated")) "历史轨迹已截断" else "历史轨迹 ${s.task.obj("actual_track").long("point_count")} 点",

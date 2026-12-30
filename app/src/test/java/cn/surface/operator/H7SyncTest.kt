@@ -186,6 +186,7 @@ class H7SyncTest {
     }
 
     @Test fun cameraAddressesUseIndependentUsbAndG11Endpoints() {
+        assertEquals("rtsp://192.168.1.188:8554/usb",usbCameraUrl(RobotProfile.A.surfaceUrl))
         assertEquals("rtsp://192.168.1.189:8554/usb",usbCameraUrl("ws://192.168.1.189:8765"))
         assertEquals("rtsp://[::1]:8554/usb",usbCameraUrl("ws://[::1]:8765/control"))
         assertEquals(DEFAULT_G11_URL,g11CameraUrl("192.168.1.84"))

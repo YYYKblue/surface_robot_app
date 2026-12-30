@@ -10,7 +10,7 @@ val OperatorState.canResumeTask get()=taskResumeSupported && taskSupported && op
     pending.isEmpty() && !picking && preview==null && !exportingLogs &&
     !telemetry.flag("operation_pending") && !runtime.flag("busy") && runtime.obj("operation").isEmpty() &&
     taskPaused && task.str("pause_kind")=="user" && task.str("run_id").length in 1..80 &&
-    task["can_resume"]==JsonPrimitive(true) && matchingTaskMap && localization.flag("fresh") && localization.flag("ready") &&
+    task["can_resume"]==JsonPrimitive(true) && matchingTaskMap && taskFeatureEnabled && localizationReady &&
     telemetry.arr("active_tasks").all {(it as? JsonPrimitive)?.content==taskKind} &&
     telemetry.obj("tasks").all {(kind,value)->kind==taskKind || (value as? JsonObject)?.str("phase")!="PAUSED"}
 
@@ -46,7 +46,7 @@ val OperatorState.resumeConditionText:String get()=when {
         task.arr("resume_blockers").mapNotNull {it as? JsonObject}.joinToString("\n\n",transform=::resumeBlockerText)
     task.arr("resume_blockers").isNotEmpty() -> task.arr("resume_blockers").mapNotNull {it as? JsonObject}
         .map(::resumeBlockerText).distinct().joinToString("\n\n").ifBlank {"机器人未允许继续，请查看诊断"}
-    !matchingTaskMap || !localization.flag("fresh") || !localization.flag("ready") -> "定位未就绪或地图不匹配，不能继续"
+    !matchingTaskMap || !localizationReady -> "定位未就绪或地图不匹配，不能继续"
     canResumeTask -> if(taskKind==AREA_PATROL) "可以继续原巡游任务，接入未完成航段。" else "可以继续原任务；路线、覆盖记录和提速设置保持。"
     else -> "控制器尚未确认可以继续；旧控制器需升级，无法恢复的任务请取消后重新开始。"
 }

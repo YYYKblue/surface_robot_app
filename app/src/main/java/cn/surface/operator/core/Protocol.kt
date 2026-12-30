@@ -1,6 +1,7 @@
 package cn.surface.operator.core
 
 import android.graphics.Bitmap
+import androidx.core.graphics.createBitmap
 import kotlinx.serialization.json.*
 import java.util.Base64
 import java.util.zip.DataFormatException
@@ -45,38 +46,68 @@ fun JsonArray.polylines(): List<List<Point>> {
 fun JsonArray.segments() = flatMap { (it as? JsonArray)?.polylines().orEmpty() }
 
 data class Pose(val x: Double, val y: Double, val yaw: Double, val revision: Long)
-class GridMap(val width: Int, val height: Int, val resolution: Double, val origin: Point,
-              val yaw: Double, val revision: Long, val frame: String, val cells: ByteArray, val savedSurvey: List<List<Point>> = emptyList()) {
-    @Volatile private var image: Bitmap? = null
+data class MapTile(val left:Int, val top:Int, val bitmap:Bitmap)
 
-    /** Called by the map worker before publication. No per-cell drawing on the UI thread. */
-    @Synchronized fun prepareImage(): Bitmap {
-        image?.let { return it }
-        val bitmap=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888)
-        val row=IntArray(width)
-        for(y in 0 until height) {
-            for(x in 0 until width) {
-                val cell=cells[(height-1-y)*width+x].toInt()
-                row[x]=when {cell<0 -> 0xFFEEF2F3.toInt(); cell>50 -> 0xFF536875.toInt(); else -> 0xFFFFFFFF.toInt()}
+enum class WaterCell(val color:Int, val label:String) {
+    UNKNOWN(0xFF182737.toInt(),"未知"),
+    MEASURED(0xFF293D4F.toInt(),"实测空闲"),
+    INFERRED(0xFF175B67.toInt(),"推定空闲"),
+    OCCUPIED(0xFF788EA0.toInt(),"占用")
+}
+
+class GridMap(val width: Int, val height: Int, val resolution: Double, val origin: Point,
+              val yaw: Double, val revision: Long, val frame: String, val cells: ByteArray,
+              val savedSurvey: List<List<Point>> = emptyList(), val outdoor:Boolean=false) {
+    @Volatile private var tiles:List<MapTile>? = null
+
+    private fun color(cell:Int):Int = if(outdoor) when {
+        cell<0 -> WaterCell.UNKNOWN.color
+        cell>50 -> WaterCell.OCCUPIED.color
+        cell==10 -> WaterCell.INFERRED.color
+        else -> WaterCell.MEASURED.color
+    } else when {
+        cell<0 -> 0xFFEEF2F3.toInt()
+        cell>50 -> 0xFF536875.toInt()
+        else -> 0xFFFFFFFF.toInt()
+    }
+
+    /** Decode off the UI thread. Tiles preserve full grid coordinates without oversized GPU textures. */
+    @Synchronized fun prepareTiles():List<MapTile> {
+        tiles?.let {return it}
+        val config=if(cells.size>MAX_CELLS) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
+        val row=IntArray(minOf(width,TILE_SIZE))
+        return buildList {
+            for(top in 0 until height step TILE_SIZE) for(left in 0 until width step TILE_SIZE) {
+                val w=minOf(width-left,TILE_SIZE)
+                val h=minOf(height-top,TILE_SIZE)
+                val bitmap=createBitmap(w,h,config)
+                for(y in 0 until h) {
+                    val start=(height-1-top-y)*width+left
+                    for(x in 0 until w) row[x]=color(cells[start+x].toInt())
+                    bitmap.setPixels(row,0,w,0,y,w,1)
+                }
+                add(MapTile(left,top,bitmap))
             }
-            bitmap.setPixels(row,0,width,0,y,width,1)
-        }
-        image=bitmap
-        return bitmap
+        }.also {tiles=it}
     }
 
     companion object {
         const val MAX_CELLS = 4_000_000
+        const val MAX_WATER_CELLS = 16_777_216
+        private const val TILE_SIZE = 2048
         fun parse(raw: JsonObject): GridMap {
             val w = raw.long("width"); val h = raw.long("height")
-            require(w in 1..8192 && h in 1..8192 && w*h <= MAX_CELLS) { "地图尺寸超出支持范围（最多 400 万栅格）" }
+            val outdoor=raw.waterMode==WaterMode.OUTDOOR
+            if(outdoor && raw.str("encoding")=="indexed8_zlib") {
+                require(w in 1..16384 && h in 1..16384 && w*h<=MAX_WATER_CELLS) { "水域图超出 16,777,216 格或单轴 16,384 格限制" }
+            } else require(w in 1..8192 && h in 1..8192 && w*h <= MAX_CELLS) { "地图尺寸超出支持范围（最多 400 万栅格）" }
             val r = raw.num("resolution")
             require(r > 0 && r <= 100) { "地图分辨率无效" }
             val o = raw.obj("origin")
             for (k in listOf("x", "y", "yaw")) require(o.num(k, Double.NaN).isFinite()) { "地图原点无效" }
             val size=(w*h).toInt()
             val cells=when(raw.str("encoding")) {
-                "indexed8_zlib" -> decodeIndexed(raw.str("data_zlib_base64"),size)
+                "indexed8_zlib" -> decodeIndexed(raw.str("data_zlib_base64"),size,outdoor)
                 "" -> {
                     val data=raw.arr("data")
                     require(data.size==size) { "地图数据长度不匹配" }
@@ -87,10 +118,10 @@ class GridMap(val width: Int, val height: Int, val resolution: Double, val origi
                 }
                 else -> throw IllegalArgumentException("不支持的地图编码：${raw.str("encoding")}")
             }
-            return GridMap(w.toInt(),h.toInt(),r,Point(o.num("x"),o.num("y")),o.num("yaw"),raw.long("revision"),raw.str("frame_id"),cells, raw.arr("survey").segments())
+            return GridMap(w.toInt(),h.toInt(),r,Point(o.num("x"),o.num("y")),o.num("yaw"),raw.long("revision"),raw.str("frame_id"),cells, raw.arr("survey").segments(),outdoor)
         }
 
-        private fun decodeIndexed(encoded:String,size:Int):ByteArray {
+        private fun decodeIndexed(encoded:String,size:Int,outdoor:Boolean):ByteArray {
             // Even an uncompressed zlib stream needs only a small framing overhead.
             require(encoded.length<=((size.toLong()+65536)*4/3+4)) { "地图压缩数据过大" }
             val compressed=try {Base64.getDecoder().decode(encoded)}
@@ -98,20 +129,24 @@ class GridMap(val width: Int, val height: Int, val resolution: Double, val origi
             val decoder=Inflater()
             try {
                 decoder.setInput(compressed)
-                val pixels=ByteArray(size+1)
+                val pixels=ByteArray(size)
                 var count=0
                 while(!decoder.finished() && count<pixels.size) {
                     val n=decoder.inflate(pixels,count,pixels.size-count)
                     require(n>0 || decoder.finished()) { "地图压缩数据不完整或需要字典" }
                     count+=n
                 }
-                require(count==size && decoder.finished() && decoder.remaining==0) { "地图压缩数据与尺寸不一致" }
-                return ByteArray(size) {i -> when(pixels[i].toInt()) {
+                // Check the end marker even if the final cell filled the buffer exactly.
+                val extra=if(decoder.finished()) 0 else decoder.inflate(ByteArray(1))
+                require(count==size && extra==0 && decoder.finished() && decoder.remaining==0) { "地图压缩数据与尺寸不一致" }
+                for(i in pixels.indices) pixels[i]=when(pixels[i].toInt()) {
                     0 -> (-1).toByte()
                     1 -> 0
                     2 -> 100
+                    3 -> {require(outdoor) { "非室外地图包含推定空闲索引" }; 10}
                     else -> throw IllegalArgumentException("地图包含无效颜色索引")
-                }}
+                }
+                return pixels
             } catch(e:DataFormatException) {
                 throw IllegalArgumentException("地图 zlib 数据无效",e)
             } finally {decoder.end()}

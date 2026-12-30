@@ -11,7 +11,7 @@ val OperatorState.forwardBoostEnabled:Boolean? get()=
 val OperatorState.forwardBoostPending get()=pending.values.firstOrNull {
     it.command.str("op")=="task" && it.action=="set_forward_boost" && it.command.str("task_type")==taskKind
 }
-val OperatorState.canSetForwardBoost get()=operator && foreground && page==Page.TASK && taskSupported &&
+val OperatorState.canSetForwardBoost get()=operator && foreground && page==Page.TASK && taskSupported && taskFeatureEnabled &&
     forwardBoostEnabled!=null && !busy && pending.isEmpty() && !picking && preview==null && matchingTaskMap &&
     task.str("phase") in setOf("IDLE","CANCELLED","STOPPED","COMPLETE") &&
     task.strictBoolean("forward_boost_editable")==true && task.strictBoolean("can_set_forward_boost")==true

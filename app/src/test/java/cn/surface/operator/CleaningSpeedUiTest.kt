@@ -134,12 +134,11 @@ class CleaningSpeedUiTest {
     @Test fun demoTaskPageUsesNumericControlAndRendersWide() {
         val vm=ViewModelProvider(compose.activity)[OperatorViewModel::class.java]
         try {
-            compose.runOnIdle {vm.connect("",true)}
-            repeat(20) {Thread.sleep(30);shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50))}
+            enableDemoCleaning(vm)
             compose.runOnIdle {assertTrue(vm.state.value.canSetCleaningSpeed);vm.setCleaningSpeed(75)}
             repeat(15) {Thread.sleep(25);shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50))}
-            compose.onNodeWithText("已确认：75 / 100 · 对应辅助挡位：38 挡").assertIsDisplayed()
-            compose.onNodeWithTag("cleaning-speed-slider").assertIsEnabled()
+            compose.onNodeWithText("已确认：75 / 100 · 对应辅助挡位：38 挡").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithTag("cleaning-speed-slider").performScrollTo().assertIsEnabled()
             compose.onNodeWithContentDescription("主电机提速开关").assertDoesNotExist()
             capture("tablet-cleaning-speed-1024",2048,1440)
         } finally {compose.runOnIdle {vm.disconnect();vm.disconnectUnderwater()}}
@@ -150,8 +149,7 @@ class CleaningSpeedUiTest {
     fun demoTaskPageUsesNumericControlInCompactWindow() {
         val vm=ViewModelProvider(compose.activity)[OperatorViewModel::class.java]
         try {
-            compose.runOnIdle {vm.connect("",true)}
-            repeat(20) {Thread.sleep(30);shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50))}
+            enableDemoCleaning(vm)
             compose.runOnIdle {assertTrue(vm.state.value.canSetCleaningSpeed);vm.setCleaningSpeed(75)}
             repeat(15) {Thread.sleep(25);shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50))}
             compose.onNodeWithText("已确认：75 / 100 · 对应辅助挡位：38 挡").performScrollTo().assertIsDisplayed()
@@ -159,6 +157,24 @@ class CleaningSpeedUiTest {
             compose.onNodeWithContentDescription("主电机提速开关").assertDoesNotExist()
             capture("tablet-cleaning-speed-compact",1600,2400)
         } finally {compose.runOnIdle {vm.disconnect();vm.disconnectUnderwater()}}
+    }
+
+    private fun enableDemoCleaning(vm:OperatorViewModel) {
+        fun until(condition:()->Boolean) {
+            repeat(80) {
+                Thread.sleep(20);shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50))
+                if(condition()) return
+            }
+            fail(vm.state.value.message)
+        }
+        compose.runOnIdle {vm.connect("",true)}
+        until {vm.state.value.canMapping("locate")}
+        compose.onNodeWithText("开始定位").performScrollTo().assertIsEnabled().performClick()
+        until {vm.state.value.canPose}
+        compose.runOnIdle {vm.setDemoInitialPose()}
+        until {vm.state.value.canMapping("enable_task")}
+        compose.onNodeWithText("启用所选功能").performScrollTo().assertIsEnabled().performClick()
+        until {vm.state.value.canSetCleaningSpeed}
     }
 
     @Test fun oldDragCannotMoveToAnotherTaskOrResumeAfterPermissionReturns() {

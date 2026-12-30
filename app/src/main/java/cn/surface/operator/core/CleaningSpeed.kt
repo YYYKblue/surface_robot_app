@@ -24,7 +24,7 @@ val OperatorState.cleaningSpeedOutput:Int? get()=cleaningSpeed?.let {(it+1)/2}
 val OperatorState.cleaningSpeedPending get()=pending.values.firstOrNull {
     it.command.str("op")=="task" && it.action=="set_cleaning_speed" && it.command.str("task_type")==taskKind
 }
-val OperatorState.canSetCleaningSpeed get()=operator && foreground && !exportingLogs && page==Page.TASK && taskSupported &&
+val OperatorState.canSetCleaningSpeed get()=operator && foreground && !exportingLogs && page==Page.TASK && taskSupported && taskFeatureEnabled &&
     cleaningSpeed!=null && !busy && pending.isEmpty() && !picking && preview==null &&
     task.str("phase") in setOf("IDLE","CANCELLED","STOPPED","COMPLETE") &&
     task.strictFlag("forward_boost_editable")==true && task.strictFlag("can_set_cleaning_speed")==true

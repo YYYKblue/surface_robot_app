@@ -245,8 +245,8 @@ class OperatorViewModel(application: Application):AndroidViewModel(application) 
         if(value==Page.MAPS && mutable.value.canMapping("list")) mapping("list")
     }
     fun taskKind(value:String) {
-        val s=mutable.value
-        if(s.canSelectTask && s.supportsTaskKind(value)) mutable.value=s.copy(taskKind=value,candidate=null,cleaningSpeedDraft=null,laneSpacingDraft=null)
+        val s=StateReducer.tick(mutable.value,SystemClock.elapsedRealtime())
+        if(s.canChooseTask(value)) mutable.value=s.copy(taskKind=value,candidate=null,cleaningSpeedDraft=null,laneSpacingDraft=null)
     }
     private fun updateManual(change:(ManualIntent)->ManualIntent) {
         // Examine/clear the OLD lease before reading an event's base state. A speed
@@ -400,18 +400,26 @@ class OperatorViewModel(application: Application):AndroidViewModel(application) 
         submit(packet("op" to "mapping","action" to "delete","name" to target.name,
             "snapshot_id" to target.snapshotId,"confirm" to true))
     }
+    fun editWaterMapping(draft:WaterMappingDraft) {
+        val s=StateReducer.tick(mutable.value,SystemClock.elapsedRealtime())
+        if(s.canConfigureWaterMap && draft.radiusText.length<=12 && draft.resolution in outdoorResolutions)
+            mutable.value=s.copy(waterDraft=draft)
+    }
     fun mapping(action:String,name:String="",confirmed:Boolean=false) {
         val s=StateReducer.tick(mutable.value,SystemClock.elapsedRealtime())
         // Deletion is only submitted through an exact, user-confirmed catalog identity.
         if(action=="delete") return
         if(!s.canMapping(action) || (action=="discard" && !confirmed)) return
         val fields=mutableMapOf<String,JsonElement>("op" to JsonPrimitive("mapping"),"action" to JsonPrimitive(action))
+        if(action=="start" && s.waterMapSupported) fields.putAll(s.waterDraft.startFields())
         if(action in setOf("save","save_end")) {
             val n=if(s.h7Navigation) "" else name.trim()
             if(n.codePointCount(0,n.length)>80 || n.any { !it.isLetterOrDigit() && it!='_' && it!='-' }) { log("地图名限 80 字符：中文、字母、数字、下划线、短横线"); return }
             fields["name"]=JsonPrimitive(n)
         }
         if(action in setOf("preview","load","retry_export")) fields["name"]=JsonPrimitive(s.selectedMap)
+        if(action=="locate" || action=="enable_task") fields["session_id"]=JsonPrimitive(s.runtime.str("session_id"))
+        if(action=="enable_task") fields["task_type"]=JsonPrimitive(s.taskKind)
         if(action=="discard") fields["confirm"]=JsonPrimitive(true)
         submit(JsonObject(fields))
     }

@@ -68,10 +68,12 @@ class DualControlViewModelTest {
     @Test fun surfaceTaskAndPauseDoNotLockUnderwaterAndGlobalStopDoesNotCancelTask() {
         Fixture().use {f ->
             f.vm.connect("",true)
+            f.until("saved raster ready") {f.vm.state.value.canMapping("locate")}
+            f.vm.mapping("locate")
             f.until("pose ready") {f.vm.state.value.canPose}
-            f.vm.pick(true)
-            f.vm.candidate(Pose(1.0,1.0,0.0,f.vm.state.value.map!!.revision))
-            f.vm.publishPose()
+            f.vm.setDemoInitialPose()
+            f.until("task available to enable") {f.vm.state.value.canMapping("enable_task")}
+            f.vm.mapping("enable_task")
             f.until("task start available") {f.vm.state.value.canStart}
             f.vm.task("start")
             f.until("task running") {f.vm.state.value.canTaskAction("pause")}

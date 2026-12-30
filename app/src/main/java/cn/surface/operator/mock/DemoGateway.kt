@@ -14,11 +14,15 @@ class DemoGateway(private val scope:CoroutineScope,private val receive:(String)-
                   private val status:(Boolean,String)->Unit):GatewayConnection {
     private var job:Job?=null
     private var live=false
-    private var mode="localization"
+    private var mode="map"
     private var mapName="演示矩形池"
     private var session=1
     private var revision=1L
     private var tick=0
+    private var surveyStart=0
+    private var water=EMPTY
+    private val outdoor get()=water.waterMode==WaterMode.OUTDOOR
+    private val waterFrames get()=(tick-surveyStart-10).coerceAtLeast(0)
     private var poseAt=0L
     private var readyAt=Int.MAX_VALUE
     private var x=2.0; private var y=2.0; private var yaw=0.0
@@ -41,6 +45,9 @@ class DemoGateway(private val scope:CoroutineScope,private val receive:(String)-
     }
     private val catalog=mutableListOf(packet("name" to mapName,"valid" to true,"saved_at" to "模拟数据"),
         packet("name" to "演示开放墙链","valid" to true,"saved_at" to "模拟数据"),
+        packet("name" to "演示短墙池","valid" to true,"saved_at" to "模拟数据"),
+        packet("name" to "演示湖心巡游","valid" to true,"saved_at" to "模拟数据","water_mode" to "outdoor",
+            "no_echo_radius_m" to 3.0,"water_resolution_m" to .20,"water_capacity_exceeded" to false),
         packet("name" to "导出失败示例","valid" to false,"recoverable" to true,"snapshot_id" to "0123456789abcdef0123456789abcdef","reason" to "模拟栅格导出失败，可重试"))
     private data class Run(var phase:String="IDLE",var id:String="",var begin:Int=0,var edge:Int=0,
         var cleaningSpeed:Int=0,var cutoff:Boolean=false,val points:MutableList<Point> = mutableListOf(),
@@ -51,6 +58,12 @@ class DemoGateway(private val scope:CoroutineScope,private val receive:(String)-
     // Synthetic UI playback, not a model of vessel dynamics or turn clearance.
     private val demoEdges=mapOf("l" to DemoGeometry.edges("l"),"rectangle" to DemoGeometry.edges("rectangle"))
     private val runs=mapOf("rectangle" to Run(),"l" to Run(), AREA_PATROL to Run())
+    private val enabledTasks=mutableSetOf<String>()
+    private val featureErrors get()=if(mapName=="演示短墙池") packet("l" to "模拟：开放墙段过短") else EMPTY
+    private val availableTasks get()=if(outdoor) setOf(AREA_PATROL) else runs.keys-featureErrors.keys
+    private val localizationReady get()=mode=="localization" && tick>=readyAt
+    private val occupied get()=runs.values.any {it.phase !in terminal || it.phase=="PAUSED"}
+    private val mapSession get()="demo-$session"
     private val patrol=DemoPatrol()
     private val survey=mutableListOf<Point>()
     private val savedSurveys=mutableMapOf<String,JsonArray>()
@@ -61,7 +74,7 @@ class DemoGateway(private val scope:CoroutineScope,private val receive:(String)-
         live=true; status(true,"模拟连接")
         emit(packet("type" to "hello","protocol" to "f1-operator-v1","client_id" to "demo",
             "session_id" to streamSession,"drive_output" to driveOutput,
-            "capabilities" to JsonArray(listOf("task_selection","initial_pose","start_conditions","task_stop","task_resume","task_tracks","mapping","map_catalog","map_delete","map_unload","diagnostic_history","forward_boost","cleaning_speed_v1","area_patrol_v1",CONTINUOUS_DRIVE_CAPABILITY).map(::JsonPrimitive))))
+            "capabilities" to JsonArray(listOf("task_selection","initial_pose","start_conditions","task_stop","task_resume","task_tracks","mapping","map_catalog","map_delete","map_unload",ON_DEMAND_TASKS,WATER_MAP_CAPABILITY,"diagnostic_history","forward_boost","cleaning_speed_v1","area_patrol_v1",CONTINUOUS_DRIVE_CAPABILITY).map(::JsonPrimitive))))
         record("gateway","input_timeout",packet("input_age_ms" to 310,"input_timeout_ms" to 250,"had_lease" to true,"example" to "模拟历史示例，非当前故障"))
         record("bridge","ACK progress timeout",packet("ctrl_age_sec" to .02,"ack_age_sec" to .35,"last_stop_reason" to "ACK progress timeout","example" to "模拟历史示例，非当前故障"))
         record("bridge","模拟桥已就绪",packet("state" to "READY","source" to "NANO","motion_authorized" to false))
@@ -89,17 +102,36 @@ class DemoGateway(private val scope:CoroutineScope,private val receive:(String)-
         }
     }
     private fun emitTracks()=emit(packet("type" to "tracks","session_id" to streamSession,"runtime_session_id" to "demo-$session","survey" to surveySegments(),"tasks" to buildJsonObject {
-        if(mode=="localization") runs.forEach { (kind,r) -> put(kind,packet("frame_id" to "map","map_id" to "demo/$mapName","run_id" to r.id,
+        if(mode=="localization") runs.filterKeys {it in enabledTasks}.forEach { (kind,r) -> put(kind,packet("frame_id" to "map","map_id" to "demo/$mapName","run_id" to r.id,
             "segments" to JsonArray((listOf(0)+r.breaks+r.points.size).distinct().zipWithNext().map {(a,b)->points(r.points.subList(a,b))}),
             "point_count" to r.points.size,"truncated" to false,"patrol_plan" to
                 if(kind==AREA_PATROL) packet("map_id" to "demo/$mapName","frame_id" to "map","plan_id" to patrol.id,"points" to points(patrol.path)) else null)) }
     }))
-    private fun grid(name:String=mapName):JsonObject=packet("frame_id" to "map","revision" to revision,"width" to 160,"height" to 100,
-        "resolution" to 0.05,"origin" to packet("x" to 0,"y" to 0,"yaw" to 0),
-        "encoding" to "indexed8_zlib","data_zlib_base64" to compress(ByteArray(160*100) { i ->
-            val cx=i%160; val cy=i/160
-            (if(cx<4 || cx>155 || cy<4 || cy>95) 2 else if(name.contains("开放") && cx>100 && cy>75) 2 else 1).toByte()
-        }))
+    private fun JsonObject.waterFields()=JsonObject(filterKeys {
+        it in setOf("water_mode","no_echo_radius_m","water_resolution_m","water_capacity_exceeded")
+    })
+    private fun savedWater(name:String)=catalog.firstOrNull {it.str("name")==name && it.flag("valid")}?.waterFields() ?: EMPTY
+
+    private fun grid(name:String=mapName,settings:JsonObject=water):JsonObject {
+        val lake=settings.waterMode==WaterMode.OUTDOOR
+        val pitch=if(lake) settings.num("water_resolution_m",.20) else .05
+        val width=if(lake) (32/pitch).roundToInt() else 160
+        val height=if(lake) (20/pitch).roundToInt() else 100
+        val pixels=ByteArray(width*height) {i->
+            val cx=i%width;val cy=i/width
+            val edge=minOf(cx,cy,width-1-cx,height-1-cy)
+            when {
+                !lake -> if(edge<4 || name.contains("开放") && cx>100 && cy>75) 2 else 1
+                edge*pitch<.5 -> 0
+                edge*pitch<1.0 -> 2
+                edge*pitch<4.0 -> 1
+                else -> 3
+            }.toByte()
+        }
+        return JsonObject(settings+packet("frame_id" to "map","revision" to revision,"width" to width,"height" to height,
+            "resolution" to pitch,"origin" to packet("x" to 0,"y" to 0,"yaw" to 0),
+            "encoding" to "indexed8_zlib","data_zlib_base64" to compress(pixels)))
+    }
     private fun compress(pixels:ByteArray):String {
         val encoder=Deflater(1)
         return try {
@@ -126,13 +158,15 @@ class DemoGateway(private val scope:CoroutineScope,private val receive:(String)-
         if(op=="task") {
             owner="demo"; manual=manual.cleared()
             val kind=value.str("task_type")
-            val run=runs.getValue(kind)
-            if(action in setOf("set_forward_boost","set_cleaning_speed")) {
+            val run=runs[kind]
+            if(run==null || kind !in enabledTasks || mode!="localization") {
+                success=false; message="模拟：请先启用所选功能"
+            } else if(action in setOf("set_forward_boost","set_cleaning_speed")) {
                 val speed=if(action=="set_cleaning_speed")
                     (value["value"] as? JsonPrimitive)?.takeUnless {it.isString}?.intOrNull?.takeIf {it in 0..100}
                 else (value["enabled"] as? JsonPrimitive)?.takeUnless {it.isString}?.booleanOrNull?.let {if(it) 50 else 0}
                 val requestId=(value["request_id"] as? JsonPrimitive)?.takeIf {it.isString}?.content
-                val allowed=kind!=AREA_PATROL && mode=="localization" && !boostPending && runs.values.all {it.phase in terminal && it.phase!="PAUSED"}
+                val allowed=kind!=AREA_PATROL && !boostPending && !occupied
                 if(speed==null || requestId.isNullOrEmpty() || requestId.length>80 || !allowed) {
                     emit(packet("type" to "reply","op" to "task","action" to action,"request_id" to value.str("request_id"),
                         "success" to false,"message" to if(speed==null || requestId.isNullOrEmpty() || requestId.length>80)
@@ -153,17 +187,15 @@ class DemoGateway(private val scope:CoroutineScope,private val receive:(String)-
                     }
                 }
                 emit(telemetry());return true
-            }
-            when(action) {
+            } else when(action) {
                 "set_lane_spacing" -> {
                     val distance=value.spacing("spacing_m")
-                    if(kind!=AREA_PATROL || mode!="localization" || boostPending || distance==null ||
-                        value.str("request_id").isBlank() || runs.values.any {it.phase !in terminal || it.phase=="PAUSED"}) {
+                    if(kind!=AREA_PATROL || boostPending || distance==null || distance<water.num("water_resolution_m") || value.str("request_id").isBlank() || occupied) {
                         success=false; message="模拟：地图未就绪、间距无效或任务占用"
-                    } else if(distance!=patrol.spacing) patrol.plan(distance,mapName.contains("开放"))
+                    } else if(distance!=patrol.spacing) patrol.plan(distance,mapName.contains("开放"),outdoor)
                 }
                 "start" -> {
-                    if(tick<readyAt || boostPending || runs.values.any { it.phase !in terminal || it.phase=="PAUSED" }) { success=false; message="定位未就绪、任务运行中或操作待确认" }
+                    if(!localizationReady || boostPending || occupied) { success=false; message="定位未就绪、任务运行中或操作待确认" }
                     else { if(kind==AREA_PATROL) patrol.start(Point(x,y))
                         run.phase="ACQUIRING"; run.id="demo-${tick}"; run.begin=tick; run.edge=0; run.cutoff=false; run.points.clear()
                         run.pausedPhase="";run.resumeSequence=0;run.breaks.clear() }
@@ -177,20 +209,44 @@ class DemoGateway(private val scope:CoroutineScope,private val receive:(String)-
                 "stop","cancel" -> {run.phase="CANCELLED";run.pausedPhase=""}
             }
         } else if(op=="initial_pose") {
-            owner="demo"; x=value.num("x"); y=value.num("y"); yaw=value.num("yaw")
-            poseAt=System.currentTimeMillis()*1_000_000; readyAt=tick+10
+            if(mode!="localization" || occupied) {
+                success=false; message="模拟：请先启动定位并结束当前任务"
+            } else {
+                owner="demo"; x=value.num("x"); y=value.num("y"); yaw=value.num("yaw")
+                poseAt=System.currentTimeMillis()*1_000_000; readyAt=tick+10
+            }
         } else if(op=="mapping") {
             when(action) {
                 "list" -> extra=packet("maps" to JsonArray(catalog),"maps_directory" to "/demo/maps")
                 "preview" -> {
                     val name=value.str("name")
-                    extra=packet("preview" to JsonObject(grid(name)+packet("survey" to savedSurveys[name])),"name" to name)
+                    extra=packet("preview" to JsonObject(grid(name,savedWater(name))+packet("survey" to savedSurveys[name])),"name" to name)
+                }
+                "locate" -> if(mode=="map" && value.str("session_id")==mapSession) {
+                    mode="localization"; owner="demo"
+                    message="模拟：定位服务已就绪，请设置初始位姿"
+                } else {success=false; message="模拟：请先载入当前定位地图"}
+                "enable_task" -> {
+                    val kind=value.str("task_type")
+                    success=localizationReady && value.str("session_id")==mapSession && kind in availableTasks &&
+                        !occupied && !boostPending && enabledTasks.add(kind)
+                    message=if(success) "模拟：所选功能已启用，请检查启动条件" else
+                        featureErrors.str(kind).ifBlank {"模拟：功能不可用或已启用"}
+                    if(success) owner="demo"
                 }
                 "load","start","discard","unload" -> {
                     owner="demo"; session++; revision++; readyAt=Int.MAX_VALUE; poseAt=0
-                    mode=when(action) { "load"->"localization"; "start"->"mapping"; else->"idle" }
-                    if(action=="load") mapName=value.str("name")
-                    survey.clear(); patrol.plan(openMap=mapName.contains("开放"))
+                    mode=when(action) { "load"->"map"; "start"->"mapping"; else->"idle" }
+                    mapName=if(action=="load") value.str("name") else ""
+                    water=when(action) {
+                        "load" -> savedWater(mapName)
+                        "start" -> value.waterFields()
+                        else -> EMPTY
+                    }
+                    surveyStart=tick
+                    if(outdoor) {x=2.0;y=2.0;yaw=0.0}
+                    enabledTasks.clear(); survey.clear()
+                    patrol.plan(if(outdoor) 4.0 else DEMO_PATROL_SPACING,mapName.contains("开放"),outdoor)
                     runs.values.forEach { it.phase="IDLE"; it.id=""; it.edge=0; it.cleaningSpeed=0; it.cutoff=false; it.points.clear()
                         it.pausedPhase="";it.resumeSequence=0;it.breaks.clear() }
                     emit(telemetry())
@@ -198,8 +254,7 @@ class DemoGateway(private val scope:CoroutineScope,private val receive:(String)-
                 }
                 "delete" -> {
                     val target=value.mapSelection
-                    if(!value.flag("confirm") || (mode=="localization" && target.name==mapName) ||
-                        runs.values.any {it.phase !in terminal || it.phase=="PAUSED"}) {
+                    if(!value.flag("confirm") || (mode in setOf("map","localization") && target.name==mapName) || occupied) {
                         success=false;message="模拟：请先取消任务并卸载当前地图，删除需要确认"
                     } else {
                         if(target.snapshotId.isEmpty()) savedSurveys.remove(target.name)
@@ -213,12 +268,18 @@ class DemoGateway(private val scope:CoroutineScope,private val receive:(String)-
                     owner="demo"
                     val base=value.str("name").ifBlank { "模拟地图_$tick" }
                     val name=if(action=="retry_export") base else if(catalog.any { it.str("name")==base }) "${base}_$tick" else base
+                    val metadata=if(action=="retry_export") catalog.firstOrNull {it.str("name")==name}?.waterFields() ?: EMPTY else water
                     catalog.removeAll { it.str("name")==name }
-                    catalog.add(0,packet("name" to name,"valid" to true,"saved_at" to "刚刚 · 模拟"))
+                    catalog.add(0,JsonObject(metadata+packet("name" to name,"valid" to true,"saved_at" to "刚刚 · 模拟")))
                     if(action!="retry_export") savedSurveys[name]=surveySegments()
-                    saved=packet("name" to name,"paths" to JsonArray(listOf("pbstream","pgm","yaml").map { JsonPrimitive("/demo/maps/$name.$it") }))
+                    val suffixes=buildList {
+                        addAll(listOf("pbstream","pgm","yaml"))
+                        if(metadata.waterMode==WaterMode.OUTDOOR) addAll(listOf("water.yaml","water.pgm","water.meta.json"))
+                        if(!savedSurveys[name].isNullOrEmpty()) add("track.json")
+                    }
+                    saved=packet("name" to name,"paths" to JsonArray(suffixes.map { JsonPrimitive("/demo/maps/$name.$it") }))
                     extra=packet("saved" to saved)
-                    if(action=="save_end") { mode="idle"; survey.clear(); session++; emitMap() }
+                    if(action=="save_end") { mode="idle"; water=EMPTY; survey.clear(); session++; emitMap() }
                 }
             }
             lastOperation=packet("request_id" to value.str("request_id"),"success" to success,"message" to message)
@@ -281,16 +342,27 @@ class DemoGateway(private val scope:CoroutineScope,private val receive:(String)-
         }
         val d=.025*manual.speed/25
         when(manual.direction) { "FORWARD"->x+=d*cos(yaw); "REVERSE"->x-=d*cos(yaw); "LEFT"->y+=d; "RIGHT"->y-=d }
-        x=x.coerceIn(.3,7.7);y=y.coerceIn(.3,4.7)
+        if(outdoor) {x=x.coerceIn(1.5,30.5);y=y.coerceIn(1.5,18.5)}
+        else {x=x.coerceIn(.3,7.7);y=y.coerceIn(.3,4.7)}
         if(mode=="mapping" && tick%5==0 && survey.lastOrNull()!=Point(x,y)) survey.add(Point(x,y))
     }
     private fun points(ps:List<Point>)=JsonArray(ps.map { JsonArray(listOf(JsonPrimitive(it.x),JsonPrimitive(it.y))) })
     private fun telemetry():JsonObject {
         val active=runs.filterValues { it.phase !in terminal || it.phase=="PAUSED" }.keys
-        val ready=tick>=readyAt && mode=="localization"
+        val ready=localizationReady
+        val cleaningReady=ready && !outdoor
+        val scanFresh=!outdoor || mode=="map" || mode=="mapping" && waterFrames==0
+        val observation=when {
+            mode!="mapping" -> EMPTY
+            outdoor -> packet("source" to if(scanFresh) "lidar" else "gnss_imu",
+                "registered" to (waterFrames>0),"position_fresh" to (waterFrames>0),"heading_valid" to (waterFrames>0),
+                "gyro_calibrated" to (tick-surveyStart>=5),"water_observations" to waterFrames,
+                "water_updating" to (waterFrames>0),"water_capacity_exceeded" to false)
+            else -> packet("source" to "lidar")
+        }
         val mapId="demo/$mapName"
         val tasks=buildJsonObject {
-            runs.forEach { (kind,r) ->
+            runs.filterKeys {it in enabledTasks}.forEach { (kind,r) ->
                 val boostEditable=r.phase in setOf("IDLE","CANCELLED","STOPPED","COMPLETE")
                 val boostActive=r.boost && r.phase=="FOLLOW" && !r.cutoff
                 val boostError=when {
@@ -331,7 +403,8 @@ class DemoGateway(private val scope:CoroutineScope,private val receive:(String)-
         }
         return packet("type" to "telemetry","active_client" to owner.ifEmpty { null },"task_busy" to (active.isNotEmpty() || runs.values.any {it.phase=="PAUSED"}),"operation_pending" to boostPending,
             "stream" to packet("session" to streamSession,"sequence" to ++streamSequence,"server_queue_ms" to 0,"control_age_ms" to 0),
-            "drive_output" to driveOutput,"rtk" to packet("fix" to "single","corrections" to "disabled"),
+            "drive_output" to driveOutput,"rtk" to if(outdoor) packet("fix" to "fixed","corrections" to "streaming")
+                else packet("fix" to "single","corrections" to "disabled"),
             "water_quality" to packet("ph" to packet("status" to "ok","value" to 7.9,"temperature_c" to 26.5),
                 "ec" to packet("status" to "ok","value" to 1000,"temperature_c" to 26.5,"salinity_ppm" to 500,"tds_ppm" to 550),
                 "chlorine" to packet("status" to "ok","value" to .65),"turbidity" to packet("status" to "ok","value" to 3.25,"temperature_c" to 21.9)),
@@ -340,12 +413,20 @@ class DemoGateway(private val scope:CoroutineScope,private val receive:(String)-
                 "connection_id" to "demo-serial","epoch" to 1,"result" to "OK","firmware_protocol_version" to 3,"firmware_protocol_compatible" to true,
                 "direction" to manual.direction,"speed_percent" to manual.speed,"mode" to manual.mode,
                 "last_stop_reason" to "","command_remaining_sec" to .15,"max_tx_gap_sec" to .052,"reconnects" to 0,"rejected_commands" to 0,"owner" to "demo"),"control_fresh" to true,
-            "pose" to if(mode=="idle") JsonNull else packet("x" to x,"y" to y,"yaw" to yaw),
-            "localization" to packet("fresh" to (mode=="localization"),"map_id" to mapId,"ready" to ready,"initial_pose_received" to (poseAt>0),"initial_pose_stamp_ns" to poseAt,"stable_elapsed_sec" to if(ready) 1 else 0,"stable_sec" to 1,"scan_fresh" to true,"pose_fresh" to true),
-            "runtime" to packet("mode" to mode,"phase" to mode.uppercase(),"session_id" to "demo-$session","current_map" to if(mode=="localization") mapName else "","busy" to false,
-                "survey" to if(mode=="mapping") packet("source" to if(tick%100<50) "lidar" else "gnss_imu",
-                    "registered" to true,"position_fresh" to true,"heading_valid" to true) else EMPTY,
-                "scan_fresh" to (mode!="mapping" || tick%100<50),"map_available" to (mode!="idle"),"pose_fresh" to (mode!="idle"),"last_operation" to lastOperation,"last_saved" to saved,"maps_directory" to "/demo/maps","message" to "模拟数据，仅验证界面流程"))
+            "pose" to if(mode=="mapping" || mode=="localization" && poseAt>0) packet("x" to x,"y" to y,"yaw" to yaw) else JsonNull,
+            "localization" to if(mode=="localization") packet("fresh" to true,"map_id" to mapId,
+                "ready" to cleaningReady,"patrol_ready" to ready,"outdoor" to outdoor,
+                "state" to if(cleaningReady) "LOCALIZATION_READY" else "LOCALIZATION_CHECK",
+                "patrol_state" to if(ready) "LOCALIZATION_READY" else "LOCALIZATION_CHECK",
+                "pose_source" to if(!ready) "unavailable" else if(outdoor) "gnss_imu" else "lidar",
+                "initial_pose_received" to (poseAt>0),"initial_pose_stamp_ns" to poseAt,
+                "stable_elapsed_sec" to if(ready) 1 else 0,"stable_sec" to 1,"scan_fresh" to scanFresh,"pose_fresh" to (poseAt>0)) else EMPTY,
+            "runtime" to JsonObject(water+packet("mode" to mode,"phase" to if(mode=="map") "MAP_LOADED" else mode.uppercase(),"session_id" to mapSession,"current_map" to if(mode in setOf("map","localization")) mapName else "","busy" to false,
+                "task_kinds" to JsonArray(enabledTasks.map(::JsonPrimitive)),"feature_errors" to if(ready) featureErrors else EMPTY,
+                "survey" to observation,"scan_fresh" to scanFresh,"map_available" to (mode!="idle"),"pose_fresh" to (mode=="mapping" || poseAt>0),
+                "last_operation" to lastOperation,"last_saved" to saved,"maps_directory" to "/demo/maps","message" to "模拟数据，仅验证界面流程") +
+                (if(mode=="mapping" && water.waterMode==WaterMode.INDOOR) packet("has_measured_free" to (tick>surveyStart)) else EMPTY) +
+                if(ready) packet("available_tasks" to JsonArray(availableTasks.map(::JsonPrimitive))) else EMPTY))
     }
     @Synchronized override fun close() { live=false; job?.cancel() }
 }

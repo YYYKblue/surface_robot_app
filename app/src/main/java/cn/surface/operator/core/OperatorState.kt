@@ -21,6 +21,7 @@ data class OperatorState(
     val map: GridMap?=null, val mapSession: String="", val preview: GridMap?=null, val previewName: String="",
     val page: Page=Page.TASK, val taskKind: String="rectangle",
     val cleaningSpeedDraft:Int?=null, val laneSpacingDraft:String?=null,
+    val waterDraft:WaterMappingDraft=WaterMappingDraft(),
     val restoreTaskSelection: Boolean=true,
     val manual: ManualIntent=ManualIntent(), val driving: Boolean=false,
     val foreground: Boolean=true, val picking: Boolean=false, val candidate: Pose?=null,
@@ -48,12 +49,32 @@ data class OperatorState(
         runtime.obj("operation").isNotEmpty() || taskResumeSupported && telemetry.obj("tasks").values.any {(it as? JsonObject)?.str("phase")=="PAUSED"}
     val taskSupported get()=capabilities.containsAll(setOf("task_selection","initial_pose","start_conditions"))
     val mappingSupported get()=capabilities.containsAll(setOf("mapping","map_catalog"))
+    val onDemandTasks get()=robot==RobotProfile.A && ON_DEMAND_TASKS in capabilities
+    val hasTaskCatalog get()=runtime["available_tasks"] is JsonArray
+    val availableTasks get()=runtime.taskKinds("available_tasks")
+    val enabledTasks get()=runtime.taskKinds("task_kinds")
+    val taskFeatureEnabled get()=!onDemandTasks || (taskRuntimeReady && taskKind in enabledTasks)
+    fun localizedFor(kind:String):Boolean {
+        if(localization["fresh"]!=JsonPrimitive(true)) return false
+        // Only older gateways omit patrol_ready. An explicit false or invalid value must win.
+        val key=if(kind==AREA_PATROL && "patrol_ready" in localization) "patrol_ready" else "ready"
+        return localization[key]==JsonPrimitive(true)
+    }
+    val localizationReady get()=localizedFor(taskKind)
+    val anyLocalizationReady get()=localizedFor("rectangle") || supportsTaskKind(AREA_PATROL) && localizedFor(AREA_PATROL)
+    private val checkTaskLocalization get()=onDemandTasks || robot==RobotProfile.A && "patrol_ready" in localization
+    private val currentTaskRaster get()=runtime.flag("map_available") && runtime.str("current_map").isNotBlank() &&
+        runtime.str("session_id").let {it.isNotEmpty() && it==mapSession} && map?.frame=="map" && map.revision>0
+    private val taskRuntimeReady get()=currentTaskRaster && runtime.str("phase")=="LOCALIZATION" && runtime.str("mode")=="localization"
+    private fun JsonObject.taskKinds(key:String)=arr(key).mapNotNull {(it as? JsonPrimitive)?.takeIf {v->v.isString}?.content}
     val manualAllowed get()=operator && foreground && page==Page.MANUAL && !picking && preview==null && !busy && pending.isEmpty() &&
         !exportingLogs && driveOutputBlockReason==null && acceptsManualSpeed(manual.speed)
     val canDrive get()=manualAllowed && driving
     val canSelectTask get()=operator && !busy && pending.isEmpty() && !picking
-    val canPose get()=operator && foreground && taskSupported && !busy && pending.isEmpty() && mapMatchesRuntime && map?.frame=="map" && map.revision>0 && telemetry.flag("can_set_initial_pose")
-    val canStart get()=operator && foreground && taskSupported && !busy && pending.isEmpty() && cleaningSpeedDraft==null && patrolReadyToStart && !picking && mapMatchesRuntime && task.flag("fresh") && task.flag("can_start")
+    fun canChooseTask(kind:String)=canSelectTask && supportsTaskKind(kind) &&
+        (!onDemandTasks || foreground && taskRuntimeReady && localizedFor(kind) && kind in availableTasks)
+    val canPose get()=operator && foreground && taskSupported && !busy && pending.isEmpty() && mapMatchesRuntime && map?.frame=="map" && map.revision>0 && telemetry.flag("can_set_initial_pose") && (!onDemandTasks || taskRuntimeReady)
+    val canStart get()=operator && foreground && taskSupported && !busy && pending.isEmpty() && cleaningSpeedDraft==null && patrolReadyToStart && !picking && mapMatchesRuntime && taskFeatureEnabled && (!checkTaskLocalization || localizationReady && matchingTaskMap) && task.flag("fresh") && task.flag("can_start")
     fun canTaskAction(action: String): Boolean {
         if(action !in setOf("start","pause","resume","stop","cancel")) return false
         if(action=="start") return canStart
@@ -88,14 +109,16 @@ data class OperatorState(
             else -> false
         }
         return when(action) {
-            "start" -> mode!="mapping" && runtime.flag("scan_fresh")
-            "save","save_end" -> mode=="mapping" && (runtime.flag("scan_fresh") || runtime.obj("survey").str("source")=="gnss_imu") && runtime.flag("map_available") && runtime.flag("pose_fresh")
+            "start" -> mode!="mapping" && runtime.flag("scan_fresh") && (!waterMapSupported || waterDraft.valid)
+            "save","save_end" -> mode=="mapping" && snapshotBlockReason==null
             "discard" -> mode=="mapping"
             "load" -> mode!="mapping" && selectedEntry.flag("valid")
+            "locate" -> onDemandTasks && currentTaskRaster && mode=="map" && runtime.str("phase")=="MAP_LOADED" && preview==null
+            "enable_task" -> onDemandTasks && taskSupported && canChooseTask(taskKind) && taskKind !in enabledTasks && preview==null
             "preview" -> selectedEntry.flag("valid")
             "retry_export" -> selectedEntry.flag("recoverable")
             "delete" -> mapDeleteBlockReason==null
-            "unload" -> "map_unload" in capabilities && mode in setOf("localization","error")
+            "unload" -> "map_unload" in capabilities && (mode in setOf("localization","error") || onDemandTasks && mode=="map")
             "list" -> true
             else -> false
         }
@@ -116,7 +139,7 @@ object StateReducer {
     fun hello(s:OperatorState,p:JsonObject):OperatorState {
         val next=StreamReducer.hello(s,p)
         return if(next===s) s else next.copy(restoreTaskSelection=true,deleteTarget=null,preview=null,previewName="",cleaningSpeedDraft=null,laneSpacingDraft=null,
-            taskKind=next.taskKind.takeIf(next::supportsTaskKind) ?: "rectangle",
+            waterDraft=WaterMappingDraft(),taskKind=next.taskKind.takeIf(next::supportsTaskKind) ?: "rectangle",
             manual=next.manual.copy(speed=next.normalizedManualSpeed()))
     }
     fun tracks(s:OperatorState,p:JsonObject):OperatorState=StreamReducer.tracks(s,p)
@@ -178,7 +201,9 @@ object StateReducer {
                     val task=p.obj("tasks").obj(kind)
                     task.flag("fresh") && task.str("phase")=="PAUSED" && task.str("run_id").isNotEmpty()
                 }.singleOrNull() else null
-            next=next.copy(taskKind=activeKind ?: pausedKind ?: next.taskKind,restoreTaskSelection=false)
+            val availableKind=if(next.onDemandTasks && !next.busy && next.anyLocalizationReady && next.taskKind !in next.availableTasks)
+                taskNames.keys.firstOrNull(next::canChooseTask) else null
+            next=next.copy(taskKind=activeKind ?: pausedKind ?: availableKind ?: next.taskKind,restoreTaskSelection=false)
         }
         // Revoking fifth-thruster permission must erase the saved intent.
         // Otherwise the same held intent would restart it when permission

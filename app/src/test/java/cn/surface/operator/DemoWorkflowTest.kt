@@ -12,6 +12,12 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.time.Duration
 
+internal fun OperatorViewModel.setDemoInitialPose(x:Double=1.0,y:Double=1.0) {
+    pick(true)
+    candidate(Pose(x,y,0.0,state.value.map!!.revision))
+    publishPose()
+}
+
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk=[35],qualifiers="w1280dp-h800dp-land-xhdpi")
 class DemoWorkflowTest {
@@ -28,12 +34,15 @@ class DemoWorkflowTest {
         val vm=ViewModelProvider(controller.get())[OperatorViewModel::class.java]
         try {
             vm.connect("",true)
-            until("fresh map") {vm.state.value.canPose}
-            assertFalse(vm.state.value.canStart)
-            vm.pick(true)
-            vm.candidate(Pose(1.0,1.0,0.0,vm.state.value.map!!.revision))
-            vm.publishPose()
-            until("localization ready") {vm.state.value.canStart}
+            until("fresh map") {vm.state.value.canMapping("locate")}
+            assertFalse(vm.state.value.canPose || vm.state.value.canStart || vm.state.value.canMapping("enable_task"))
+            vm.mapping("locate")
+            until("initial pose permitted") {vm.state.value.canPose}
+            vm.setDemoInitialPose()
+            until("localization ready") {vm.state.value.canMapping("enable_task")}
+            assertFalse(vm.state.value.canStart || vm.state.value.canSetForwardBoost)
+            vm.mapping("enable_task")
+            until("rectangle enabled") {vm.state.value.canStart}
             assertEquals(false,vm.state.value.forwardBoostEnabled)
             vm.setForwardBoost(true)
             assertFalse(vm.state.value.canStart)
@@ -54,8 +63,10 @@ class DemoWorkflowTest {
             assertEquals(pausedRun,vm.state.value.task.str("run_id"))
             assertEquals(true,vm.state.value.forwardBoostEnabled)
             vm.task("cancel")
-            until("cancelled") {vm.state.value.canSelectTask}
+            until("cancelled") {vm.state.value.canChooseTask("l")}
             vm.taskKind("l")
+            vm.mapping("enable_task")
+            until("open cleaning enabled") {vm.state.value.canSetForwardBoost}
             assertEquals(false,vm.state.value.forwardBoostEnabled)
             vm.setForwardBoost(true)
             until("open boost confirmed") {vm.state.value.canSetForwardBoost && vm.state.value.forwardBoostEnabled==true}
@@ -76,10 +87,10 @@ class DemoWorkflowTest {
             until("preview") {vm.state.value.preview!=null}
             assertEquals(100,vm.state.value.preview!!.cells[80*160+130].toInt())
             vm.closePreview();vm.mapping("load")
-            until("loaded map") {vm.state.value.canPose && vm.state.value.runtime.str("current_map")=="演示开放墙链"}
-            assertFalse(vm.state.value.canStart)
-            assertEquals(false,vm.state.value.forwardBoostEnabled)
-            assertFalse(vm.state.value.telemetry.obj("tasks").obj("rectangle").flag("forward_boost_enabled"))
+            until("loaded map") {vm.state.value.canMapping("locate") && vm.state.value.runtime.str("current_map")=="演示开放墙链"}
+            assertFalse(vm.state.value.canStart || vm.state.value.canPose)
+            assertTrue(vm.state.value.enabledTasks.isEmpty())
+            assertNull(vm.state.value.forwardBoostEnabled)
             vm.selectMap("导出失败示例","0123456789abcdef0123456789abcdef");vm.mapping("retry_export")
             until("recovered") {vm.state.value.selectedEntry.flag("valid") && vm.state.value.pending.isEmpty()}
             vm.selectMap("演示开放墙链")
@@ -106,6 +117,69 @@ class DemoWorkflowTest {
             assertTrue(text.contains("input_timeout"));assertTrue(text.contains("ACK progress timeout"))
             assertTrue(vm.beginLogExport());vm.finishLogExport(null)
             assertFalse(vm.state.value.exportingLogs)
+        } finally {vm.disconnect();controller.pause().stop().destroy()}
+    }
+    @Test fun outdoorSurveySurvivesPreviewLoadAndPatrolOnlyLocalization() {
+        val controller=Robolectric.buildActivity(MainActivity::class.java).setup().visible()
+        val vm=ViewModelProvider(controller.get())[OperatorViewModel::class.java]
+        try {
+            vm.connect("",true)
+            until("new gateway") {vm.state.value.canConfigureWaterMap}
+            vm.page(Page.MAPPING)
+            vm.editWaterMapping(WaterMappingDraft(WaterMode.OUTDOOR,"4.5",.25))
+            vm.mapping("start")
+            until("written lake survey") {vm.state.value.canMapping("save_end") && vm.state.value.map?.outdoor==true}
+            assertFalse(vm.state.value.canConfigureWaterMap || vm.state.value.runtime.flag("scan_fresh"))
+            assertTrue("无回波" in vm.state.value.waterUpdateText!!)
+            assertTrue("陀螺已校准" in vm.state.value.surveyText!!)
+            assertTrue(vm.state.value.map!!.cells.contains(10))
+            vm.mapping("save_end","室外快照")
+            until("new outdoor entry") {vm.state.value.selectedMap=="室外快照" &&
+                vm.state.value.selectedEntry.waterMode==WaterMode.OUTDOOR && vm.state.value.pending.isEmpty()}
+            assertTrue("water_mode" !in vm.state.value.runtime)
+            assertTrue(vm.state.value.runtime.obj("last_saved").arr("paths").any {it.toString().contains("室外快照.water.meta.json")})
+            assertEquals(4.5,vm.state.value.selectedEntry.num("no_echo_radius_m"),0.0)
+            assertEquals(.25,vm.state.value.selectedEntry.num("water_resolution_m"),0.0)
+            vm.editWaterMapping(WaterMappingDraft())
+            vm.page(Page.MAPS)
+            until("list") {vm.state.value.canMapping("preview")}
+            vm.mapping("preview")
+            until("water preview") {vm.state.value.preview?.outdoor==true}
+            val preview=vm.state.value.preview!!
+            assertTrue(preview.cells.contains(10) && preview.savedSurvey.isNotEmpty())
+            assertNull(vm.state.value.map)
+            vm.closePreview()
+            vm.mapping("load")
+            until("water layer loaded") {vm.state.value.canMapping("locate")}
+            assertEquals(WaterMode.OUTDOOR,vm.state.value.runtime.waterMode)
+            assertArrayEquals(preview.cells,vm.state.value.map!!.cells)
+            vm.page(Page.TASK)
+            vm.mapping("locate")
+            until("initial pose") {vm.state.value.canPose}
+            vm.setDemoInitialPose(16.0,10.0)
+            until("patrol only") {vm.state.value.patrolOnlyReady && vm.state.value.canMapping("enable_task")}
+            assertEquals(AREA_PATROL,vm.state.value.taskKind)
+            assertFalse(vm.state.value.canChooseTask("l") || vm.state.value.canChooseTask("rectangle"))
+            vm.mapping("enable_task")
+            until("outdoor plan") {vm.state.value.canStart && vm.state.value.task.obj("patrol_plan").isNotEmpty()}
+            assertEquals(4.0,vm.state.value.laneSpacing!!,0.0)
+            assertEquals("water_map",vm.state.value.task.str("water_source"))
+            assertTrue(vm.state.value.task.long("preview_lane_count")>=3)
+            vm.editLaneSpacing("0.20");vm.applyLaneSpacing()
+            assertTrue(vm.state.value.pending.isEmpty() && !vm.state.value.canStart)
+            vm.editLaneSpacing("3.5");vm.applyLaneSpacing()
+            until("new spacing") {vm.state.value.canStart && vm.state.value.laneSpacing==3.5}
+            vm.task("start")
+            until("patrolling") {vm.state.value.canTaskAction("pause")}
+            vm.task("pause")
+            until("can resume in lake") {vm.state.value.canResumeTask}
+            vm.task("resume")
+            until("resumed") {vm.state.value.task.resumeSequence==1L && vm.state.value.canTaskAction("pause")}
+            vm.task("cancel")
+            until("cancelled") {vm.state.value.canMapping("unload")}
+            vm.mapping("unload")
+            until("idle") {vm.state.value.runtime.str("mode")=="idle" && vm.state.value.map==null}
+            assertNull(vm.state.value.runtime.waterMode)
         } finally {vm.disconnect();controller.pause().stop().destroy()}
     }
 }

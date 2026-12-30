@@ -14,7 +14,7 @@ class GatewayInbox(
     private val deliver:(GatewayDelivery)->Unit,
     private val report:(Int,String,Boolean)->Unit,
     private val deliveryDispatcher:CoroutineDispatcher=Dispatchers.Main.immediate,
-    private val decodeMap:(JsonObject)->GridMap={GridMap.parse(it).also {grid->grid.prepareImage()}},
+    private val decodeMap:(JsonObject)->GridMap={GridMap.parse(it).also {grid->grid.prepareTiles()}},
     private val parsePacket:(String)->JsonObject={wireJson.parseToJsonElement(it) as? JsonObject ?: error("消息不是对象")}
 ) {
     private data class Raw(val epoch:Int,val text:String,val receivedAt:Long,val order:Long,val controlText:String?=null)

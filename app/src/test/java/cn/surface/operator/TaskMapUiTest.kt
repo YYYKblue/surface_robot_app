@@ -14,6 +14,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
 import cn.surface.operator.core.*
 import cn.surface.operator.ui.MapsPage
+import cn.surface.operator.ui.MappingPage
+import cn.surface.operator.ui.MapPanel
+import cn.surface.operator.ui.NewWaterMap
 import cn.surface.operator.ui.TaskPage
 import kotlinx.serialization.json.JsonObject
 import org.junit.Rule
@@ -104,5 +107,66 @@ class TaskMapUiTest {
         capture("tablet-map-delete-confirmation",dialog=true)
         compose.runOnIdle {s=s.copy(now=900)}
         compose.onNodeWithText("确认删除").assertIsNotEnabled()
+    }
+    @Test fun outdoorPanelShowsRulesAndLiveSurveyAndCatalogWarningsOnNarrowControls() {
+        val vm=ViewModelProvider(compose.activity)[OperatorViewModel::class.java]
+        var draft by mutableStateOf(WaterMappingDraft())
+        val meta=packet("water_mode" to "outdoor","no_echo_radius_m" to 4.5,"water_resolution_m" to .25)
+        val active=JsonObject(meta+packet("mode" to "mapping","phase" to "MAPPING","map_available" to true,
+            "pose_fresh" to true,"scan_fresh" to false,"survey" to packet("registered" to true,
+                "source" to "gnss_imu","gyro_calibrated" to true,"position_fresh" to true,"heading_valid" to true,
+                "water_observations" to 43,"water_capacity_exceeded" to true,"water_updating" to true)))
+        val base=waterTask(false,kotlinx.serialization.json.JsonPrimitive(true))
+        val s=base.copy(telemetry=JsonObject(base.telemetry+packet("runtime" to active)),
+            catalog=listOf(JsonObject(meta+packet("name" to "测试湖","valid" to true,"water_capacity_exceeded" to true))))
+        var show by mutableStateOf(0)
+        compose.runOnIdle {compose.activity.setContent {MaterialTheme {
+            Row(Modifier.fillMaxSize()) {
+                MapPanel(s,{},Modifier.weight(1f).fillMaxHeight(),if(show==2) s.map else null)
+                Column(Modifier.width(316.dp).verticalScroll(rememberScrollState()).padding(18.dp),
+                    verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                    when(show) {
+                        0 -> NewWaterMap(draft,true) {draft=it}
+                        1 -> MappingPage(s,vm)
+                        else -> MapsPage(s,vm)
+                    }
+                }
+            }
+        }}}
+        compose.onNodeWithText("室内封闭水域").assertIsSelected()
+        compose.onNodeWithText("室外开阔水域").performClick()
+        compose.onNodeWithText("0.20").assertIsSelected()
+        compose.onNodeWithText("0.25").performClick()
+        compose.onNodeWithText("0.25–30.00",substring=true).assertExists()
+        compose.onNodeWithText("3.00").performTextReplacement("4.5")
+        compose.runOnIdle {org.junit.Assert.assertEquals(4.5,draft.radius!!,0.0);show=1}
+        compose.onNodeWithText("无回波",substring=true).assertIsDisplayed()
+        compose.onNodeWithText("陀螺已校准",substring=true).assertIsDisplayed()
+        compose.onNodeWithText("已超出地图容量",substring=true).assertIsDisplayed()
+        compose.onNodeWithText("室内封闭水域").assertDoesNotExist()
+        compose.onNodeWithText("保存并结束建图").performScrollTo().assertIsEnabled()
+        compose.runOnIdle {show=2}
+        compose.onNodeWithText("建图曾超出容量",substring=true).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("推定空闲").assertIsDisplayed()
+        compose.onNodeWithText("实测空闲").assertIsDisplayed()
+        compose.onNodeWithContentDescription("独立地图预览").assertIsDisplayed()
+    }
+    @Test fun patrolOnlyIsActionableWhileBothCleaningFeaturesStayDisabled() {
+        val vm=ViewModelProvider(compose.activity)[OperatorViewModel::class.java]
+        var s by mutableStateOf(waterTask(false,kotlinx.serialization.json.JsonPrimitive(true),enabled=false))
+        compose.runOnIdle {compose.activity.setContent {MaterialTheme {
+            Column(Modifier.width(316.dp).verticalScroll(rememberScrollState()).padding(18.dp)) {TaskPage(s,vm)}
+        }}}
+        compose.onNodeWithText("可巡游",substring=true).assertExists()
+        compose.onNodeWithText("矩形清洗").assertIsNotEnabled()
+        compose.onNodeWithText("开放多边清洗").assertIsNotEnabled()
+        compose.onNodeWithText("水域弓字形巡游").assertIsEnabled()
+        compose.onNodeWithText("启用所选功能").performScrollTo().assertIsEnabled()
+        compose.runOnIdle {s=waterTask(false,kotlinx.serialization.json.JsonPrimitive(true))}
+        compose.onNodeWithText("开始巡游").performScrollTo().assertIsEnabled()
+        compose.runOnIdle {s=s.copy(laneSpacingDraft=".20")}
+        compose.onNodeWithText("间距须在 0.25",substring=true).assertExists()
+        compose.onNodeWithText("更新航线").assertIsNotEnabled()
+        compose.onNodeWithText("开始巡游").assertIsNotEnabled()
     }
 }

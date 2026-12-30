@@ -27,10 +27,31 @@ import java.io.File
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ExpectedTrackUiTest {
     @get:Rule val compose=createAndroidComposeRule<MainActivity>()
+    @Test fun waterColorsAndRowFlipRemainConsistentAcrossTileBoundaries() {
+        val cells=ByteArray(2049*2049)
+        cells[2048]=10
+        cells[0]=-1
+        cells[2048*2049+2048]=100
+        val grid=GridMap(2049,2049,.20,Point(0.0,0.0),0.0,1,"map",cells,outdoor=true)
+        val tiles=grid.prepareTiles()
+        assertEquals(4,tiles.size)
+        assertSame(tiles,grid.prepareTiles())
+        assertEquals(listOf(0,2048,0,2048),tiles.map {it.left})
+        assertEquals(listOf(0,0,2048,2048),tiles.map {it.top})
+        assertEquals(4,tiles.map {it.bitmap.getPixel(0,0)}.distinct().size)
+        val small=GridMap(2,2,.20,Point(0.0,0.0),0.0,1,"map",byteArrayOf(-1,10,0,100),outdoor=true)
+        val image=small.prepareTiles().single().bitmap
+        assertEquals(WaterCell.MEASURED.color,image.getPixel(0,0))
+        assertEquals(WaterCell.OCCUPIED.color,image.getPixel(1,0))
+        assertEquals(WaterCell.UNKNOWN.color,image.getPixel(0,1))
+        assertEquals(WaterCell.INFERRED.color,image.getPixel(1,1))
+        val indoor=GridMap(1,1,.05,Point(0.0,0.0),0.0,1,"map",byteArrayOf(10))
+        assertEquals(0xFFFFFFFF.toInt(),indoor.prepareTiles().single().bitmap.getPixel(0,0))
+    }
     @Test fun preparedMapImageKeepsPaletteOrientationAndStableCache() {
         val grid=GridMap(2,2,.05,Point(0.0,0.0),0.0,1,"map",byteArrayOf(-1,0,51,100))
-        val image=grid.prepareImage()
-        assertSame(image,grid.prepareImage())
+        val image=grid.prepareTiles().single().bitmap
+        assertSame(image,grid.prepareTiles().single().bitmap)
         assertEquals(0xFF536875.toInt(),image.getPixel(0,0))
         assertEquals(0xFF536875.toInt(),image.getPixel(1,0))
         assertEquals(0xFFEEF2F3.toInt(),image.getPixel(0,1))

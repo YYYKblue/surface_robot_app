@@ -2,15 +2,15 @@
 
 原生 Kotlin / Jetpack Compose 平板 App，分别通过 `f1-operator-v1` 水面网关和 `under-operator-v1` 水下服务连接 Nano。主要适配 11.5 英寸横屏，自动任务与手动驾驶页提供独立水下控制区。
 
-当前版本 **v0.15.2**（版本码 17），已核对 [`surface_robot/feature/RTK` 的 `8b2c44e`](https://github.com/YYYKblue/surface_robot/commit/8b2c44e22da2dedde0dc87a922ddbaf831999faa)。此安装包适用于 Android 平板，Nano 服务和固件由上游部署。
+当前版本 **v0.17.0**（版本码 19），对应 [`surface_robot/feature/RTK` 的 `4d4a778`](https://github.com/YYYKblue/surface_robot/commit/4d4a778566b1cb9d36299fbba9edc9722bcb17a5)。此安装包适用于 Android 平板，Nano 服务和固件由上游部署。
 
 ## 安装与使用
 
 交付文件：
 
-- 安装包 `dist/SurfaceOperator-0.15.2-debug.apk`
-- 源码 `dist/SurfaceOperator-0.15.2-source.zip`
-- 校验 `dist/SurfaceOperator-0.15.2-SHA256.txt`
+- 安装包 `dist/SurfaceOperator-0.17.0-debug.apk`
+- 源码 `dist/SurfaceOperator-0.17.0-source.zip`
+- 校验 `dist/SurfaceOperator-0.17.0-SHA256.txt`
 
 `dist/` 为本地交付目录，不纳入源码版本管理。APK 使用开发调试签名；同包名、同签名且版本码更高时可覆盖升级，Android 通常不允许直接降级。Gradle 原始产物为 `app/build/outputs/apk/debug/app-debug.apk`。
 
@@ -25,25 +25,50 @@
 1. 在“建图”开始建图，切换到手动驾驶探索，返回后点“保存并结束建图”。Nano 在 `map/` 目录按时间戳保存地图。
 2. 在“地图库”加载地图，等待 FAST-LIO 定位。回到“自动任务”点击“预览规划路径”。蓝色虚线表示规划，绿色实线显示当前运行的水面轨迹。
 3. 选择“开始弓字形覆盖”运行水面任务。双机巡游前将水面船与水下机放在同一水平位置并保持同向。等网关确认水下就绪后点击“开始双机巡游（水下跟随）”。页面显示航段、水下累计前进时间和等待状态；“取消任务”发送给 Nano 结束巡游。
-4. “摄像头”页可同时连接 USB 和 G11。USB 地址从 B 的 Nano 主机生成，默认 `rtsp://192.168.1.189:8554/usb`。G11 可直接输入 IP 或免登录 RTSP 地址，默认 `rtsp://192.168.1.84:8554/stream=0`。视频走 RTSP/TCP，解码取决于平板硬件和摄像头输出；离开摄像头页会释放播放器。
+4. “摄像头”页可同时连接 USB 和 G11。USB 地址从 B 的 Nano 主机生成，默认 `rtsp://192.168.1.189:8554/usb`。
 5. “诊断”页可查看设备状态。网关允许重启时，可在弹窗确认后重启 Nano 基础设备。
 
 B 的实际建图、覆盖和双机跟随依赖 Nano 上的 H7 服务。部署和操作细节见[上游 B 控制台说明](https://github.com/YYYKblue/surface_robot/blob/8b2c44e22da2dedde0dc87a922ddbaf831999faa/operator_app/operator_app_189/README.md)。
 
 ## 机器人 A 的水域巡游、融合建图与水质
 
-1. 在“地图库”加载地图，到“自动任务”选择“水域弓字形巡游”。更新后的 188 Nano 会生成完整路线，蓝色虚线显示预览。航线间距默认 **0.80 m**，可填 **0.10～10.00 m**，且至少为一个地图栅格。调整后点击“更新航线”并核对回读。设置初始位姿并等待定位就绪后点击“开始巡游”，Nano 从实时船位最近的规划点向剩余航程较长的一端执行。
-2. 绿色实线显示本次实走轨迹。新版状态分别显示完整预览的航带数、本次执行的航带进度和实走覆盖占规划水域的比例。本次巡游航段完成时，覆盖率可能低于 100%。人工暂停后可继续原任务，规划、运行和暂停期间锁定间距。旧 Nano 仍按启动船位规划并显示原有统计。巡游入口要求网关声明 `area_patrol_v1`。[上游巡游说明](https://github.com/YYYKblue/surface_robot/blob/8b2c44e22da2dedde0dc87a922ddbaf831999faa/src/f1_area_patrol/README.md)
-3. 作业地图显示 RTK 解状态与千寻差分写入状态。“建图”页显示岸线扫描、湖面 RTK＋IMU 推算、新岸线接入及地理参考状态。开始建图需要有效雷达扫描；已在建图时，网关回报 `gnss_imu` 且地图、位姿就绪，也可保存快照。自动任务仍以 Nano 的定位就绪和启动许可为准。全图视野包括栅格外的测绘航迹；地图库预览显示所选快照保存的航迹。
-4. “水质 / Water”以中英文同时显示 pH 仪表、电导率、余氯、浊度和有效读数总数。探头回报的水温、盐度和总溶解固体（TDS）显示在对应卡片。待确认量程或电极常数时，主读数留空并显示有效的辅助量。通信中断或采样过期时，卡片显示相应状态。
+### 新建地图
+
+机器人 A 的受管网关声明 `water_map_v1` 后，“建图”页提供环境选择。新建默认选室内，载入已有地图时自动沿用保存的环境和参数。旧版网关沿用原建图请求，旧地图也不会自动补画湖心。离线练习可选择机器人 A，进入模拟模式，自建地图或加载“演示湖心巡游”。
+
+| 新建环境 | 建图要点 | 巡游初始间距 |
+|---|---|---|
+| 室内封闭水域 | 雷达匹配池壁和拐角，无需卫星信号。确认已有实测空闲栅格后再保存 | 0.80 m |
+| 室外开阔水域 | 先靠岸配准，再用 RTK 固定解和 IMU 辅助定位。栅格默认 0.20 m，无回波推定半径默认 3.00 m | 4.00 m |
+
+1. 开始建图需要有效雷达扫描。室外可选 0.05、0.10、0.20、0.25、0.50 m 栅格。推定半径为 0.10～30.00 m，至少一个栅格。参数只影响本次新建地图。
+2. 室外先核对固定解和千寻差分，在有稳定回波的岸边开始。静置 3～5 秒，观察陀螺校准，再沿岸缓行约 5～10 m。进入“手动驾驶”后，底部会提示建图状态。确认已配准、固定解及连续航向有效、水域图持续写入后再驶向湖心。只绕岸一圈不会自动补齐整个湖面。
+3. 室外地图用蓝灰色表示实测空闲，青色表示推定空闲，另有未知和占用两类。**推定区域仍可能有障碍，巡游没有新增实时避障或船体净空检查。** 断流期间可能留下空隙，需重新经过并检查。全图视野包含栅格外的测绘航迹。
+4. 返回“建图”页，选择“保存快照并继续”或“保存并结束建图”。室外至少需要一帧已写入的水域观测，地图与位姿也须有效。在湖心无有效测距时，网关报告 `gnss_imu` 位姿仍可尝试保存。出现容量告警时先保存已有区域，再分区或用更粗栅格重建。超限也可能导致导出失败。
+5. 在“地图库”预览同名主地图，核对图层、边界和快照航迹后再加载。室外地图的主文件、`.water.yaml`、`.water.pgm`、`.water.meta.json` 和可选航迹文件须成组保留在 Nano。详见[上游水域建图与巡游说明](https://github.com/YYYKblue/surface_robot/blob/4d4a778566b1cb9d36299fbba9edc9722bcb17a5/docs/WATER_MAPPING_AND_PATROL.md)。
+
+### 定位和巡游
+
+1. 新版网关加载底图后，到“自动任务”点击“开始定位”。在已建水域内按住船体中心位置，向实际船头方向拖动，核对后发布初始位姿。单天线 RTK 不能直接确定静止船头方向。旧网关继续使用载图后启动定位和控制器的流程。
+2. 室外湖心可能先显示“可巡游”。平板分别检查巡游定位 `patrol_ready` 和清洗定位 `ready`，沿墙清洗仍需要可靠雷达匹配。旧网关缺少巡游专用字段时沿用原定位状态。选择“水域弓字形巡游”，点击“启用所选功能”。地图不支持某项功能时，页面会显示网关提供的原因。
+3. 巡游需 `area_patrol_v1`。旧图通常从 0.80 m 开始，实际间距以当前控制器回读为准。可填 0.10～10.00 m，至少一个地图栅格。修改后点击“更新航线”，等待回读确认。该值与手动建图时的探索间距独立。规划、运行和暂停期间不能修改。
+4. 核对蓝色虚线的长边方向、换行、绕行和接入位置后再点“开始巡游”。新版 Nano 从最近的规划点向剩余航程较长的一端执行。若希望尽量走完整条航线，请在预览的一端附近启动。绿色实线显示本次实走轨迹。完整预览航带数、本次航带进度和覆盖率分别显示，航段完成时覆盖率可能低于 100%。人工暂停后可在满足条件时继续原任务。[上游巡游规划说明](https://github.com/YYYKblue/surface_robot/blob/4d4a778566b1cb9d36299fbba9edc9722bcb17a5/src/f1_area_patrol/README.md)
+
+### 水质
+
+“水质 / Water”以中英文同时显示 pH 仪表、电导率、余氯、浊度和有效读数总数。探头回报的水温、盐度和总溶解固体（TDS）显示在对应卡片。待确认量程或电极常数时，主读数留空并显示有效的辅助量。通信中断或采样过期时，卡片显示相应状态。
 
 巡游规划、融合定位、千寻连接及水质采集均在 Nano 执行。实机需要配套分支的软件、已配置的传感器和可用的地图。离线模拟可操作巡游全过程并查看示例水质读数。
+
+## USB 与 G11 摄像头
+
+A、B 均可在“摄像头”页独立连接两路视频。USB 地址从所选 Nano 主机生成，A 默认 `rtsp://192.168.1.188:8554/usb`，B 默认 `rtsp://192.168.1.189:8554/usb`。G11 可填写 IP 或免登录 RTSP 地址，默认 `rtsp://192.168.1.84:8554/stream=0`。视频走 RTSP/TCP，解码取决于平板硬件和摄像头输出。离开摄像头页或退到后台时释放播放器。A 的 USB 画面需要 Nano 已启用 [robot-a-usb-camera.service](https://github.com/YYYKblue/surface_robot/blob/684e53bf4ad59f1b009b8e9d1ef2739a90f80783/src/f1_operator_gateway/README.md#robot-a-usb-摄像头-rtsp)。
 
 ## 沿墙清洗速度
 
 自动任务页选择清洗任务后，可用整数 **0～100** 设置四主电机沿墙前进辅助。滑条拖动时预览、松手后提交，也可用 ±1 微调。App 发送原始数值，由机器人按 `(value + 1) // 2` 映射到 **0～50 辅助挡位**：0 关闭、1/2 对应 1、50 对应 25、75 对应 38、100 对应 50。该值不是实测航速，也不修改手动驾驶速度或水下输出。
 
-- 矩形与开放多边任务分别设置；先加载支持任务的地图并等待有效状态。仅任务开始前可修改，运行、获取控制权及暂停期间锁定。
+- 矩形与开放多边任务分别设置；先加载支持任务的地图，按当前网关流程等待所选控制器回报。仅任务开始前可修改，运行、获取控制权及暂停期间锁定。
 - 分别显示准备设置值、待确认请求和机器人已确认值／辅助挡位；编辑及请求待确认时不能开始任务。成功回复和新鲜、匹配的任务回读都到达后才完成确认。失败、超时及断线不自动重发，恢复连接不提交旧草稿。
 - 默认 0；暂停／继续、取消／完成保留当前控制器会话的设置，换图或控制器重启恢复 0。0 仅关闭前进辅助，滚刷和纠偏沿用原规则。
 - 纠偏优先；船中心沿墙方向距墙端 ≤80 cm 后本墙段不再辅助，矩形补洗同时检查实际结束位置。纠偏、靠近和换边由机器人保持原有输出逻辑。
@@ -106,7 +131,7 @@ ros2 launch f1_operator_gateway operator_system.launch.py \
   workspace_root:=/home/nvidia/surface_ws bind_address:=0.0.0.0
 ```
 
-按上游默认关闭硬件输出进行联调。实机输出遵循 [Nano 部署说明](https://github.com/YYYKblue/surface_robot/blob/8b2c44e22da2dedde0dc87a922ddbaf831999faa/DEPLOY_NANO.md)。
+按上游默认关闭硬件输出进行联调。机器人 A 的室外建图还需要配套的接口、雷达驱动、水域建图、定位、巡游和网关服务。旧 PAVO2 驱动不发布保留原始无回波信息的 `/pavo2_scan/water`。平板安装不会部署或重启 Nano，现场请按 [Nano 部署说明](https://github.com/YYYKblue/surface_robot/blob/4d4a778566b1cb9d36299fbba9edc9722bcb17a5/DEPLOY_NANO.md)核对软件版本。
 
 新版接收 `indexed8_zlib` 地图和独立 `tracks`、`diagnostics`，同时兼容旧 JSON 栅格、内嵌轨迹及诊断。清洗速度仅在网关声明 `cleaning_speed_v1` 且控制器回报有效时可设置；旧 `forward_boost` 布尔协议保留兼容代码与契约验证，当前清洗页使用数值入口。早期协议升级和验证见 [op-2 适配记录](docs/OP2_UPGRADE_2026-11-11.md)。
 
@@ -135,9 +160,21 @@ v3 的 25/50/75% 对应相对中位 PWM 偏移 100/200/300 μs，100% 对应 400
 
 ```powershell
 git clone --branch feature/RTK --single-branch https://github.com/YYYKblue/surface_robot.git reference/surface_robot_RTK
-git -C reference/surface_robot_RTK checkout 8b2c44e22da2dedde0dc87a922ddbaf831999faa
+git -C reference/surface_robot_RTK checkout 4d4a778566b1cb9d36299fbba9edc9722bcb17a5
 python tools/check_gateway_contract.py --reference reference/surface_robot_RTK --forward-boost --continuous-drive --task-map-management --cleaning-speed --captured app/build/reports/contracts/patrol-wire.json
+python tools/check_gateway_contract.py --reference reference/surface_robot_RTK --captured app/build/reports/contracts/water-map-wire.json
+python tools/check_gateway_contract.py --reference reference/surface_robot_RTK --captured app/build/reports/contracts/on-demand-wire.json
+python tools/check_gateway_contract.py --reference reference/surface_robot_RTK --captured app/build/reports/contracts/map-management-wire.json
+python tools/check_gateway_contract.py --reference reference/surface_robot_RTK --captured app/build/reports/contracts/resume-wire.json
 python tools/check_underwater_contract.py --reference reference/surface_robot_RTK --captured app/build/reports/contracts/underwater-v4-wire.json
+```
+
+`WaterRuntimeReplayTest` 使用 `app/src/test/resources/water-runtime-*.jsonl.gz` 中的两组入站消息。它们取自[上游受管会话测试](https://github.com/YYYKblue/surface_robot/blob/4d4a778566b1cb9d36299fbba9edc9722bcb17a5/src/f1_operator_gateway/test/test_water_runtime_ros.py)，使用合成传感器并关闭硬件输出，临时目录前缀已统一。运行 Android 单元测试即可离线回放，覆盖室内无卫星输入、湖心无回波、快照预览与重载、定位、巡游启停和断点继续。
+
+以下补充检查分别依赖历史参考目录。
+
+```powershell
+python tools/check_gateway_contract.py --reference reference/surface_robot_RTK_20261203 --captured app/build/reports/contracts/legacy-map-wire.json
 python tools/check_underwater_contract.py --reference reference/surface_robot_op2_underwater_20261112 --captured app/build/reports/contracts/underwater-wire.json
 python tools/generate_stream_fixture.py
 python tools/generate_diagnostic_fixture.py
@@ -171,6 +208,6 @@ docs/                    审查、部署说明与历史版本记录
 - [版本变更历史](docs/CHANGELOG.md)
 - [最初设计方案（历史资料）](ANDROID_APP_PLAN.md)
 
-地图最多 400 万格，单条文本接收限制为 32 MiB；压缩地图严格校验尺寸、索引和解压完整性。平板上限低于 Windows，实际大地图内存和时延仍需真机测量。当前为可信局域网 `ws://` 调试版本，TLS 使用系统证书信任。
+室外 `indexed8_zlib` 水域图上限为 16,777,216 格，单轴 16,384 格。其余地图上限为 400 万格，单轴 8,192 格。单条文本接收限制为 32 MiB。压缩地图校验尺寸、索引和解压完整性，按最多 2,048 × 2,048 像素分块显示。实际大地图内存和时延仍需真机测量。当前为可信局域网 `ws://` 调试版本，TLS 使用系统证书信任。
 
 本版尚未进行平板真机和实船验收。现场仍需验证 Wi-Fi 时延、地图坐标与船头、触摸/失焦/锁屏、Windows 与 Android 控制权交接、重连停止、输出归零时间和惯性漂移。测试渲染图属于本机软件验证，不是设备截图。

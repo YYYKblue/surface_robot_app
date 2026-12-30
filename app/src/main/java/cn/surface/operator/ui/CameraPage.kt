@@ -34,16 +34,22 @@ import kotlinx.coroutines.delay
     if(offline) Text("模拟或后台模式下暂停视频连接",color=Muted)
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         if(maxWidth>=760.dp) Row(horizontalArrangement=Arrangement.spacedBy(16.dp)) {
-            CameraFeed("Nano USB 摄像头",offline,Modifier.weight(1f),key=usb,resolve={requireNotNull(usb)})
+            UsbCameraFeed(usb,offline,Modifier.weight(1f))
             CameraFeed("G11 前向摄像头",offline,Modifier.weight(1f),key=controlUrl,resolve={g11CameraUrl(g11)}) {
                 CameraAddressInput(g11,{g11=it})
             }
         } else Column(verticalArrangement=Arrangement.spacedBy(16.dp)) {
-            CameraFeed("Nano USB 摄像头",offline,key=usb,resolve={requireNotNull(usb)})
+            UsbCameraFeed(usb,offline)
             CameraFeed("G11 前向摄像头",offline,key=controlUrl,resolve={g11CameraUrl(g11)}) {
                 CameraAddressInput(g11,{g11=it})
             }
         }
+    }
+}
+
+@Composable private fun UsbCameraFeed(address:String?,offline:Boolean,modifier:Modifier=Modifier) {
+    CameraFeed("Nano USB 摄像头",offline,modifier,key=address,resolve={requireNotNull(address)}) {
+        Text(address ?: "请先设置有效的 Nano 地址",color=Muted)
     }
 }
 

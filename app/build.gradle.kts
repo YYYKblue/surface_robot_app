@@ -10,8 +10,8 @@ android {
         applicationId = "cn.surface.operator"
         minSdk = 26
         targetSdk = 36
-        versionCode = 17
-        versionName = "0.15.2"
+        versionCode = 19
+        versionName = "0.17.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildFeatures { compose = true; buildConfig = true }

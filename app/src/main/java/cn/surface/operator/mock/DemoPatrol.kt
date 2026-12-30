@@ -22,21 +22,24 @@ internal class DemoPatrol {
     private var laneEnds=emptyList<Int>()
     private var lanesDone=0
     private var startReason=""
+    private var waterSource="free_grid"
 
-    fun plan(distance:Double=DEMO_PATROL_SPACING, openMap:Boolean=false) {
+    fun plan(distance:Double=DEMO_PATROL_SPACING, openMap:Boolean=false, outdoor:Boolean=false) {
         spacing=distance
-        val depth=4.4
+        waterSource=if(outdoor) "water_map" else "free_grid"
+        val depth=if(outdoor) 17.0 else 4.4
         val rows=floor(depth/spacing).toInt().coerceAtLeast(1)
-        val firstY=2.5-(rows-1)*spacing/2
-        val right=if(openMap) 4.9 else 7.7
-        laneWidth=right-.3
+        val firstY=(if(outdoor) 10.0 else 2.5)-(rows-1)*spacing/2
+        val left=if(outdoor) 1.5 else .3
+        val right=if(outdoor) 30.5 else if(openMap) 4.9 else 7.7
+        laneWidth=right-left
         area=laneWidth*depth
         path=buildList {
             for(row in 0 until rows) {
                 val y=firstY+row*spacing
                 val increasing=row%2==0
-                add(Point(if(increasing) .3 else right,y))
-                add(Point(if(increasing) right else .3,y))
+                add(Point(if(increasing) left else right,y))
+                add(Point(if(increasing) right else left,y))
             }
         }
         id=UUID.randomUUID().toString()
@@ -71,7 +74,7 @@ internal class DemoPatrol {
         return Point(a.x+(b.x-a.x)*fraction,a.y+(b.y-a.y)*fraction) to atan2(b.y-a.y,b.x-a.x)
     }
 
-    fun status() = packet("lane_spacing_m" to spacing,"plan_id" to id,"water_source" to "free_grid",
+    fun status() = packet("lane_spacing_m" to spacing,"plan_id" to id,"water_source" to waterSource,
         "preview_lane_count" to path.size/2,"lane_count" to if(runPath.isEmpty()) path.size/2 else laneEnds.size,
         "lanes_done" to lanesDone,"reachable_m2" to area,"skipped_m2" to 0.0,
         "area_coverage" to (lanesDone*laneWidth*spacing/area).coerceAtMost(1.0),

@@ -66,6 +66,12 @@ class DualRobotUiTest {
             capture("tablet-dual-manual-portrait",1600,2400)
             compose.runOnIdle {vm.page(Page.TASK)}
             capture("tablet-dual-task-1024",2048,1440)
+            compose.onNodeWithText("摄像头").performScrollTo().performClick()
+            compose.onNodeWithText("rtsp://192.168.1.188:8554/usb").assertIsDisplayed()
+            compose.onNodeWithText("G11 前向摄像头").assertIsDisplayed()
+            compose.onAllNodesWithText("连接视频").assertCountEquals(2)
+            compose.onAllNodesWithText("连接视频")[0].assertIsNotEnabled()
+            compose.onAllNodesWithText("连接视频")[1].assertIsNotEnabled()
             compose.runOnIdle {vm.disconnect()}
             compose.onNodeWithText("两台手动停止").assertIsEnabled()
         } finally {compose.runOnIdle {vm.disconnect();vm.disconnectUnderwater()}}

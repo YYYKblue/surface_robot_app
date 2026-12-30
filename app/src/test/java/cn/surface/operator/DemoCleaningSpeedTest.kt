@@ -29,7 +29,17 @@ class DemoCleaningSpeedTest {
                 "reply" -> replies.add(p)
             }
         },{_,_->})
-        init {gateway.connect()}
+        init {gateway.connect();enableCleaning()}
+        fun enableCleaning() {
+            val session=telemetry.obj("runtime").str("session_id")
+            gateway.demoMapping("locate",session)
+            gateway.send(packet("op" to "initial_pose","x" to 1,"y" to 1,"yaw" to 0,"request_id" to "pose"))
+            advance(1100)
+            for(kind in listOf("rectangle","l")) {
+                gateway.demoMapping("enable_task",session,kind)
+                assertTrue(replies.last().flag("success"))
+            }
+        }
         fun task(kind:String)=telemetry.obj("tasks").obj(kind)
         fun advance(ms:Long)=shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))
         fun speed(kind:String,value:Int,id:String="speed-$kind-$value")=
@@ -100,8 +110,7 @@ class DemoCleaningSpeedTest {
     @Test fun runningAndPausedTasksLockBothSettingsAndCancelRetainsUntilMapReload() {
         for(kind in listOf("rectangle","l")) Fixture().use {f ->
             f.speed(kind,37);f.advance(260)
-            f.gateway.send(packet("op" to "initial_pose","x" to 1,"y" to 1,"yaw" to 0,"request_id" to "pose"))
-            f.advance(1100);f.action(kind,"start");f.advance(4500)
+            f.action(kind,"start");f.advance(4500)
             assertEquals("FOLLOW",f.task(kind).str("phase"))
             assertTrue(f.task(kind).flag("forward_boost_active"))
             for(target in listOf("rectangle","l")) {
@@ -122,6 +131,7 @@ class DemoCleaningSpeedTest {
             assertTrue(f.task(kind).flag("can_set_cleaning_speed"))
             assertEquals(37L,f.task(kind).long("cleaning_speed"))
             f.gateway.send(packet("op" to "mapping","action" to "load","name" to "演示开放墙链","request_id" to "reload"))
+            f.enableCleaning()
             for(target in listOf("rectangle","l")) {
                 assertEquals(0L,f.task(target).long("cleaning_speed"))
                 assertFalse(f.task(target).flag("forward_boost_enabled"))
@@ -135,6 +145,7 @@ class DemoCleaningSpeedTest {
             f.gateway.send(packet("op" to "mapping","action" to "load","name" to "演示开放墙链","request_id" to "new-map"))
             f.advance(260)
             assertFalse(f.replies.last().flag("success"))
+            f.enableCleaning()
             assertEquals(0L,f.task("rectangle").long("cleaning_speed"))
             assertFalse(f.telemetry.flag("operation_pending"))
         }
