@@ -23,6 +23,10 @@
 
 调试 APK 位于 `app/build/outputs/apk/debug/app-debug.apk`。本地 `dist/` 存放 APK、源码 ZIP 和 SHA-256 清单，不随 Git 克隆。已发布的安装包可从 [GitHub Release](https://github.com/YYYKblue/surface_robot_app/releases/tag/v0.17.0) 获取。
 
+### 自动检查
+
+推送到 `main`、向 `main` 提交拉取请求，或手动触发 [Android 工作流](../.github/workflows/android.yml) 时，GitHub Actions 使用 JDK 17 构建调试 APK、执行单元测试和 Lint。失败时可在运行页面下载已有的测试和 Lint 报告，保留 7 天。工作流不发布 APK，也不运行需要外部参考仓库的 ROS 测试。
+
 ## 核对协议
 
 在项目根目录运行 PowerShell。首次使用需要 Git、Python 3 和上游仓库读取权限。已有参考仓库时只核对提交，避免覆盖本地修改。
@@ -52,9 +56,24 @@ python tools/check_underwater_contract.py --reference $ref --captured "$reports/
 
 `WaterRuntimeReplayTest` 使用 `app/src/test/resources/water-runtime-*.jsonl.gz` 中的两组入站消息。它们取自[上游受管会话测试](https://github.com/YYYKblue/surface_robot/blob/4d4a778566b1cb9d36299fbba9edc9722bcb17a5/src/f1_operator_gateway/test/test_water_runtime_ros.py)，使用合成传感器并关闭硬件输出，临时目录前缀已统一。运行 Android 单元测试即可离线回放，覆盖室内无卫星输入、湖心无回波、快照预览与重载、定位、巡游启停和断点继续。
 
+### 在 Linux 上重新采集 ROS 回放
+
+这是可选的上游集成测试。使用已配置 ROS 2 Humble、colcon、Cartographer、Cyclone DDS 和上游依赖的 Ubuntu 22.04 或 WSL。在项目根目录执行下列命令。第一次构建使用上面准备好的参考仓库，从 Git 提取固定提交的 `src/`，无需旧的 tar 包。
+
+```bash
+bash tools/ros/rtk-linux-build.sh
+# 将下面的路径换成上一步输出的 ROS workspace
+ws=$HOME/.cache/pad-rtk-4d4a778.XXXXXXXX
+# 若系统已配好依赖，可跳过此行。以下命令复用 ROS 环境的 NumPy 和 certifi。
+python3 -m pip install --no-deps --target "$ws/test-deps" websockets==10.4 pyproj==3.6.1 transforms3d==0.4.2
+bash tools/ros/rtk-linux-test.sh "$ws"
+```
+
+构建脚本也可接收参考仓库路径作为首个参数。仅使用自己刚构建的工作空间。测试限定本机 ROS 通信，使用合成传感器数据。日志、JUnit XML 和原始 JSONL 写入 `app/build/reports/contracts/`，同名报告会被覆盖。采集插件不会改写仓库中的压缩回放文件。保留需要的报告后可以清理临时工作空间。Gradle clean 会删除本机的构建报告。
+
 ### 旧版回归的前提
 
-日常构建和 Android 离线回放无需旧版参考目录。运行 Python 脚本时请显式传入 `--reference`，部分脚本默认查找早期快照。复测旧版地图、水下 V6 或重新生成历史回放数据时，需要先恢复对应快照。旧命令见[发布时的构建说明](https://github.com/YYYKblue/surface_robot_app/blob/v0.17.0/README.md#构建与检查)。机器人 B 的 H7 Nano 服务位于独立 ROS 工作空间，平板的本机报文测试无法验证该服务的实际部署。
+日常构建和 Android 离线回放无需旧版参考目录。两个协议检查脚本默认读取 `reference/surface_robot_RTK_20261215`。水下 V4 检查默认读取 Android 单元测试生成的 `underwater-v4-wire.json`。三个 `generate_*_fixture.py` 生成器会覆盖已纳入版本控制的测试数据，因此必须用 `--reference` 指定目标快照。复测旧版地图、水下 V6 或重新生成历史回放数据时，需要先恢复对应快照。旧命令见[发布时的构建说明](https://github.com/YYYKblue/surface_robot_app/blob/v0.17.0/README.md#构建与检查)。机器人 B 的 H7 Nano 服务位于独立 ROS 工作空间，平板的本机报文测试无法验证该服务的实际部署。
 
 ## 机器人端与兼容性
 

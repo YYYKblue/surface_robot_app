@@ -9,3 +9,11 @@ reference/
 captures/
 dist/
 applog/
+
+# Local Python tools and test results
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+.coverage
+htmlcov/

@@ -7,8 +7,10 @@ from unittest.mock import patch
 
 root = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser()
-parser.add_argument('--reference', default='reference/surface_robot_develop_20261109')
+parser.add_argument('--reference', required=True, help='Explicit upstream snapshot for regenerating tracked fixtures')
 args = parser.parse_args()
+if not (root / args.reference / 'src/f1_operator_gateway').exists():
+    parser.error(f'Missing src/f1_operator_gateway in {args.reference}. See docs/DEVELOPMENT.md for --reference.')
 sys.path.insert(0, str(root / args.reference / 'src/f1_operator_gateway'))
 from operator_gateway.diagnostics import DiagnosticHistory
 

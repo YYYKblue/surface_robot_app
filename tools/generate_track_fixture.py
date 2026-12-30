@@ -8,8 +8,10 @@ from dataclasses import replace
 
 root = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser()
-parser.add_argument('--reference', default='reference/surface_robot_develop_20261109')
+parser.add_argument('--reference', required=True, help='Explicit upstream snapshot for regenerating tracked fixtures')
 args = parser.parse_args()
+if not (root / args.reference / 'src/f1_pool_cleaning').exists():
+    parser.error(f'Missing src/f1_pool_cleaning in {args.reference}. See docs/DEVELOPMENT.md for --reference.')
 sys.path.insert(0, str(root / args.reference / 'src/f1_pool_cleaning'))
 from f1_pool_cleaning.config import Config
 from f1_pool_cleaning.geometry import PoolModel

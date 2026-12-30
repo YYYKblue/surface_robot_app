@@ -6,15 +6,22 @@ import sys
 
 root = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser()
-parser.add_argument('--reference', default='reference/surface_robot_op2_underwater_20261112')
+parser.add_argument('--reference', default='reference/surface_robot_RTK_20261215')
 parser.add_argument('--captured', type=Path, help='Additional packets captured from Android WebSocket tests')
 args = parser.parse_args()
+if not (root / args.reference / 'under_control/protocol.py').exists():
+    parser.error(f'Missing under_control/protocol.py in {args.reference}. See docs/DEVELOPMENT.md for --reference.')
 sys.path.insert(0, str(root / args.reference))
 from under_control.protocol import DEVICE, decode_request
 
 fixtures = [message for message in json.loads(
     (root / 'app/src/test/resources/outbound-underwater.json').read_text(encoding='utf-8'))
     if message['device'] == DEVICE]
+if not fixtures and args.captured is None:
+    capture = root / 'app/build/reports/contracts/underwater-v4-wire.json'
+    if DEVICE != 'h7_under_v4' or not capture.is_file():
+        parser.error(f'Run testDebugUnitTest and provide --captured for {DEVICE}. See docs/DEVELOPMENT.md.')
+    args.captured = capture
 if args.captured:
     fixtures += json.loads(args.captured.read_text(encoding='utf-8'))
 assert {message['op'] for message in fixtures} == {'hello', 'manual_input', 'manual_stop'}, (

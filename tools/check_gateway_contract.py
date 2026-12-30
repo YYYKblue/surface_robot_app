@@ -9,13 +9,15 @@ from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser()
-parser.add_argument('--reference', default='reference/surface_robot_develop_20261109')
+parser.add_argument('--reference', default='reference/surface_robot_RTK_20261215')
 parser.add_argument('--forward-boost', action='store_true', help='Also validate capability-gated boost commands on a new gateway')
 parser.add_argument('--cleaning-speed', action='store_true', help='Validate numeric wall-following assistance on a cleaning_speed_v1 gateway')
 parser.add_argument('--continuous-drive', action='store_true', help='Validate 0..100 integer output on a continuous_drive_percent_v1 gateway')
 parser.add_argument('--task-map-management', action='store_true', help='Validate task_resume, map_delete and map_unload commands')
 parser.add_argument('--captured', type=Path, help='Also validate commands captured from Android WebSocket tests')
 args = parser.parse_args()
+if not (root / args.reference / 'src/f1_operator_gateway').exists():
+    parser.error(f'Missing src/f1_operator_gateway in {args.reference}. See docs/DEVELOPMENT.md for --reference.')
 sys.path.insert(0, str(root / args.reference / 'src/f1_operator_gateway'))
 from operator_gateway.protocol import decode
 
